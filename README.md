@@ -18,4 +18,10 @@ It finds the Zod app (or the small bridge in `bridge/`) on this computer by itse
 bun bridge/zod-browser-bridge.mjs --install
 ```
 
+The extension speaks one small WebSocket protocol (`ws://127.0.0.1:<port>/zod-browser?token=...`, ports 8780-8799 for bridges and 8790-8799 for the Zod app), so any program can be its host, not only Zod. The bridge is the reference implementation: read `bridge/zod-browser-bridge.mjs` to see the protocol and write your own.
+
+## Open source
+
+MIT licensed. Issues and pull requests are welcome. Zod itself (the app, the PWA) is not part of this repository.
+
 Details: [chrome/README.md](chrome/README.md).
