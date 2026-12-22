@@ -1,0 +1,13 @@
+<!doctype html>
+<meta charset="utf-8"><title>Zod</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="stylesheet" href="sidepanel.css">
+<!-- The side panel is the Zod app itself (the page the desktop app also serves to this computer's browser), not a second copy of its interface -->
+<iframe id="app" title="Zod" allow="clipboard-read; clipboard-write; microphone" hidden></iframe>
+<div id="down" class="down">
+  <img class="zlogo" src="icons/icon128.png" alt="">
+  <p id="downMsg">Looking for Zod…</p>
+  <button id="retry" class="btn" hidden>Try again</button>
+  <a id="install" class="link" target="_blank" rel="noopener" hidden>Get the Zod desktop app</a>
+</div>
+<script type="module" src="sidepanel.js"></script>

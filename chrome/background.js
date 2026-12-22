@@ -1,0 +1,801 @@
+// ── Zod Browser: the extension's background ─────────────────────────────────────────────────────────────────────────────────────────────
+// Keeps a WebSocket open to Zod on this computer (ws://127.0.0.1:<port>/zod-browser?token=…) and does what the agent asks in your tabs:
+// list, open, navigate, read a page as text plus a numbered list of what can be clicked, find text, click, hover, type, fill a form, choose,
+// press keys, scroll, wait for something to appear, run a snippet of JavaScript, take a picture. After every action it also says what the page looks
+// like now (the address, the text on screen, what can be clicked), so the agent never acts blind. What runs inside the page is in page.js.
+// Nothing leaves this computer. Pause it from the popup at any time.
+import './logo.js'
+import { connect, initHosts, links, state, summary } from './hosts.js'
+import { findApp, settings } from './shared.js'
+import { offsetFor, shootTab } from './window-shot.js'
+
+const cfg = () => settings()
+// the toolbar icon is the logo, moving as the app's does: green while Zod is connected, red when not (no badge, no dot)
+globalThis.requestAnimationFrame ||= (cb) => setTimeout(() => cb(performance.now()), 33) // a service worker has none: the logo's motion asks for one
+let iconOk = false,
+  iconPts = null
+function drawIcon(outerPts, innerPts) {
+  try {
+    const M = globalThis.__zodMark,
+      images = {},
+      d = M.markPathD(outerPts, innerPts)
+    for (const size of [16, 32]) {
+      const g = new OffscreenCanvas(size, size).getContext('2d'),
+        k = size / 360
+      g.setTransform(k, 0, 0, k, (size - 320 * k) / 2 - 96 * k, -76 * k)
+      g.fillStyle = iconOk ? '#22c55e' : '#ef4444'
+      g.fill(new Path2D(d), 'evenodd')
+      images[size] = g.getImageData(0, 0, size, size)
+    }
+    chrome.action.setIcon({ imageData: images })
+  } catch {
+    /* the toolbar keeps the icon it has */
+  }
+}
+try {
+  globalThis.__zodMark.runMarkLoop(({ outerPts, innerPts }) => {
+    iconPts = { outerPts, innerPts }
+    drawIcon(outerPts, innerPts)
+  })
+} catch {
+  /* no logo motion: the icon stays as in the manifest */
+}
+const setBadge = (on) => {
+  iconOk = !!on
+  try {
+    chrome.action.setBadgeText({ text: '' })
+  } catch {
+    /* no badge to clear */
+  }
+  if (iconPts) drawIcon(iconPts.outerPts, iconPts.innerPts)
+}
+
+initHosts({ cfg, setBadge, run: (m, ws) => run(m, ws) })
+chrome.runtime.onMessage.addListener((m, sender, reply) => {
+  if (!m) return
+  if (m.type === 'state') {
+    reply({ ...state, ...summary() })
+    return
+  }
+  if (m.type === 'open-panel') {
+    // called straight away (nothing awaited), so the click that asked still counts as the person's own
+    if (!chrome.sidePanel?.open) {
+      reply({
+        ok: false,
+        error: 'this Chrome has no side panel for the extension (reload the extension; Chrome 114 or newer)',
+      })
+      return
+    }
+    const tabId = sender?.tab?.id,
+      winId = sender?.tab?.windowId
+    chrome.sidePanel
+      .open(tabId != null ? { tabId } : { windowId: winId })
+      .then(() => {
+        chrome.storage.local.set({ lastPanel: 'opened' })
+        reply({ ok: true })
+      })
+      .catch((e) => {
+        chrome.storage.local.set({ lastPanel: String(e?.message || e) })
+        reply({ ok: false, error: String(e?.message || e) })
+      })
+    return true
+  }
+  if (m.type === 'pair') {
+    // "connect again": drop every link and look afresh
+    for (const l of links.values()) l.ws.close()
+    links.clear()
+    void connect().then(() => reply({ ok: links.size > 0, ...summary() }))
+    return true
+  }
+  if (m.type === 'find') {
+    settings()
+      .then((c) => findApp(c.address))
+      .then((a) => reply(a ? { ok: true, ...a.hello, address: a.address } : { ok: false }))
+    return true
+  }
+})
+chrome.runtime.onConnect.addListener((port) => {
+  if (port.name !== 'zod-panel') return
+  // the side panel opened: every tab hears it (only the Zod app's page reacts)
+  chrome.tabs
+    .query({})
+    .then((tabs) => tabs.forEach((t) => tellTab(t.id, { type: 'zod-panel-open' })))
+    .catch(() => {})
+})
+void connect()
+
+// ── commands ──
+// what the agent is doing, in words a person reads in the page's ticker
+const describe = (cmd, a) =>
+  ({
+    open:
+      'opening ' +
+      String(a.url || 'a page')
+        .replace(/^https?:\/\//, '')
+        .slice(0, 40),
+    navigate: a.action
+      ? `going ${a.action}`
+      : 'going to ' +
+        String(a.url || '')
+          .replace(/^https?:\/\//, '')
+          .slice(0, 40),
+    click: 'clicking…',
+    hover: 'pointing…',
+    type: 'typing…',
+    fill: 'filling in a form…',
+    select: 'choosing an option…',
+    press: `pressing ${a.key || 'a key'}`,
+    scroll: `scrolling ${a.direction || 'down'}`,
+    snapshot: 'reading the page…',
+    find: `looking for “${String(a.query || '').slice(0, 30)}”`,
+    screenshot: 'taking a picture…',
+    eval: 'running a script…',
+    waitfor: 'waiting for the page…',
+    wait: 'waiting…',
+    tabs: 'listing your tabs…',
+    close: 'closing a tab',
+    activate: 'switching to a tab',
+    tabop: 'managing a tab',
+    windows: 'managing windows',
+    groups: 'grouping tabs',
+    bookmarks: 'using your bookmarks',
+    history: 'looking through your history',
+    downloads: 'managing downloads',
+    recent: 'checking recently closed',
+  })[cmd] || `${cmd}…`
+const tellTab = (tabId, msg) => {
+  if (tabId != null) chrome.tabs.sendMessage(tabId, msg).catch(() => {})
+}
+async function run(m, ws) {
+  let out
+  const sess = sessionFor(ws, m.agent)
+  const at = m.args && m.args.tabId != null ? m.args.tabId : sess.tab
+  tellTab(at, { type: 'zod-activity', text: describe(m.cmd, m.args || {}) })
+  try {
+    out = { id: m.id, ok: true, result: await handle(m.cmd, m.args || {}, sess) }
+  } catch (e) {
+    out = { id: m.id, ok: false, error: String(e?.message || e) }
+  }
+  try {
+    ws.send(JSON.stringify(out))
+  } catch {
+    /* disconnected */
+  }
+  tellTab(sess.tab != null ? sess.tab : at, {
+    type: 'zod-idle',
+    text: out.ok ? 'done' : `could not: ${String(out.error || '').slice(0, 60)}`,
+  })
+}
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
+// ── One session per agent ───────────────────────────────────────────────────────────────────────────────────────────────────────
+// Every agent that drives this browser (the Zod app, each Claude Code bridge, ...) is its own connection, and gets a session of its own: its
+// current tab and its own browser window. The window is opened without taking the focus, and the agent's tabs live in it, so several agents work
+// in the same browser at once without taking each other's tabs, and without moving what the person is looking at.
+const live = new Set()
+const sessionsOf = new WeakMap() // connection -> Map(agent id -> session)
+function sessionFor(ws, agent) {
+  let m = sessionsOf.get(ws)
+  if (!m) sessionsOf.set(ws, (m = new Map()))
+  const key = String(agent || '')
+  let s = m.get(key)
+  if (!s) {
+    s = { tab: null, win: null, tabs: new Set(), at: 0 }
+    m.set(key, s)
+    live.add(s)
+  }
+  s.at = Date.now()
+  return s
+}
+// An agent that has not asked for anything in a while gives its window back: a chat that is over must not leave a window behind. Only a window
+// that holds nothing but the agent's own pages is closed (a person who dragged a tab of theirs into it keeps it).
+const IDLE_MS = 20 * 60_000 // (a stored idleMs, set by the tests, replaces it)
+async function closeIdleWindows() {
+  const idle = (await chrome.storage.local.get('idleMs')).idleMs || IDLE_MS
+  for (const s of live) {
+    if (s.win == null || Date.now() - s.at < idle) continue
+    const win = s.win
+    try {
+      const w = await chrome.windows.get(win, { populate: true })
+      if ((w.tabs || []).every((t) => s.tabs.has(t.id))) await chrome.windows.remove(win)
+    } catch {
+      /* already gone */
+    }
+    s.win = null
+    s.tab = null
+    s.tabs.clear()
+  }
+}
+chrome.alarms.onAlarm.addListener(() => void closeIdleWindows())
+async function activeTab() {
+  const [t] = await chrome.tabs.query({ active: true, lastFocusedWindow: true })
+  if (!t) throw new Error('no browser tab is open')
+  return t
+}
+async function tabOf(a, s) {
+  return a.tabId != null
+    ? chrome.tabs.get(a.tabId)
+    : s.tab != null
+      ? chrome.tabs.get(s.tab).catch(activeTab)
+      : activeTab()
+}
+chrome.tabs.onRemoved.addListener((id) => {
+  for (const s of live) if (s.tab === id) s.tab = null
+})
+chrome.windows.onRemoved.addListener((id) => {
+  for (const s of live) if (s.win === id) s.win = null
+})
+/** A new page in the agent's own window (made on the first use, without the focus), or in the person's window when `foreground` is asked. */
+async function openTab(s, url, foreground) {
+  if (foreground) return chrome.tabs.create({ url, active: true })
+  if (s.win != null) await chrome.windows.get(s.win).catch(() => (s.win = null))
+  if (s.win == null) {
+    const w = await chrome.windows.create({ url, focused: false, state: 'normal', width: 1280, height: 860 })
+    s.win = w.id
+    s.tabs.add(w.tabs[0].id)
+    return w.tabs[0]
+  }
+  // made in the background and then shown in ITS window: creating it as the active tab would bring that window to the front
+  const t = await chrome.tabs.create({ windowId: s.win, url, active: false })
+  s.tabs.add(t.id)
+  return chrome.tabs.update(t.id, { active: true })
+}
+/** Run `fn` with the tab showing in its window (a picture can only be taken of what shows). The window never gets the focus. In the agent's
+ *  own window that changes nothing of the person's; in the person's window the tab they had open is put back afterwards. */
+async function whileShown(tab, s, fn) {
+  // the agent's own window may have been minimized (by the person, or by the system): a minimized window cannot be photographed, and restoring it would
+  // bring it to the front. The page is moved into a new window that never gets the focus, and that window is the agent's from now on.
+  if (tab.windowId === s.win) {
+    const w = await chrome.windows.get(s.win).catch(() => null)
+    if (w?.state === 'minimized') {
+      const next = await chrome.windows.create({ tabId: tab.id, focused: false, state: 'normal' })
+      s.win = next.id
+      tab.windowId = next.id // the picture is taken of the window the page is in now
+      tab.active = true
+    }
+  }
+  if (tab.active) return fn()
+  const [before] = await chrome.tabs.query({ active: true, windowId: tab.windowId })
+  await chrome.tabs.update(tab.id, { active: true })
+  try {
+    await sleep(250)
+    return await fn()
+  } finally {
+    if (before && tab.windowId !== s.win) chrome.tabs.update(before.id, { active: true }).catch(() => {})
+  }
+}
+// an address as typed by a model: "example.com/x" is a web address, not a relative path
+const fullUrl = (u) => {
+  const s = String(u || '').trim()
+  if (!s) throw new Error('give a url')
+  return /^[a-z][a-z0-9+.-]*:/i.test(s) ? s : `https://${s}`
+}
+const settle = (tabId, ms = 15000) =>
+  new Promise((resolve) => {
+    const done = () => {
+      chrome.tabs.onUpdated.removeListener(on)
+      clearTimeout(t)
+      setTimeout(resolve, 300)
+    }
+    const on = (id, info) => {
+      if (id === tabId && info.status === 'complete') done()
+    }
+    const t = setTimeout(done, ms)
+    chrome.tabs.onUpdated.addListener(on)
+    chrome.tabs
+      .get(tabId)
+      .then((tab) => {
+        if (tab.status === 'complete') done()
+      })
+      .catch(done)
+  })
+const unreachable = (e) =>
+  new Error(
+    /cannot access|chrome:\/\/|Cannot access contents|extensions gallery|Frame with ID|No tab with id|cannot be scripted/i.test(
+      String(e?.message),
+    )
+      ? 'the page could not be reached (browser pages like chrome:// and the Web Store cannot be controlled)'
+      : String(e?.message || e),
+  )
+// one command of page.js in the tab (its isolated world): page.js is put in once per page, and an error inside it comes back as the error
+async function inPage(tabId, name, args = []) {
+  const call = () =>
+    chrome.scripting.executeScript({
+      target: { tabId },
+      func: async (n, a) => {
+        const z = globalThis.__zod
+        if (z?.v !== 3) return { missing: true }
+        try {
+          return { ok: true, result: await z[n](...a) }
+        } catch (e) {
+          return { error: String(e?.message || e) }
+        }
+      },
+      args: [name, args],
+    })
+  let r
+  try {
+    r = await call()
+    if (r?.[0]?.result?.missing) {
+      await chrome.scripting.executeScript({ target: { tabId }, files: ['page.js', 'page-keys.js'] })
+      r = await call()
+    }
+  } catch (e) {
+    throw unreachable(e)
+  }
+  const out = r?.[0]?.result
+  if (!out || out.missing)
+    throw new Error(
+      'the page could not be read (it may still be loading, or it is a browser page): try again in a moment',
+    )
+  if (out.error) throw new Error(out.error)
+  return out.result
+}
+// JavaScript in the page's own world (its variables are visible); page.js stays out of that world
+async function evalInPage(tabId, code) {
+  let r
+  try {
+    r = await chrome.scripting.executeScript({
+      target: { tabId },
+      world: 'MAIN',
+      func: async (src) => {
+        let fn
+        try {
+          fn = new Function(`return (async () => {\n${String(src)}\n})()`)
+        } catch (e) {
+          return { error: `the code does not parse: ${e.message}` }
+        }
+        try {
+          const v = await fn()
+          let text
+          try {
+            text = JSON.stringify(v === undefined ? null : v, (_k, x) =>
+              x instanceof Node
+                ? `<${(x.tagName || x.nodeName).toLowerCase()}>`
+                : typeof x === 'function'
+                  ? '[function]'
+                  : x,
+            )
+          } catch {
+            text = String(v)
+          }
+          return {
+            ok: true,
+            result: { result: text.length > 20000 ? `${text.slice(0, 20000)}…` : text, type: typeof v },
+          }
+        } catch (e) {
+          return { error: String(e?.message || e) }
+        }
+      },
+      args: [String(code || '')],
+    })
+  } catch (e) {
+    throw unreachable(e)
+  }
+  const out = r?.[0]?.result
+  if (!out) throw new Error('the page did not run the code (its security policy may forbid it)')
+  if (out.error) throw new Error(out.error)
+  return out.result
+}
+
+// ── Chrome itself: tabs, windows, tab groups, bookmarks, history, downloads and recently closed (what the browser keeps, not what a page shows) ──
+const tabInfo = (t) => ({
+  id: t.id,
+  title: t.title,
+  url: t.url,
+  active: t.active,
+  pinned: t.pinned,
+  muted: !!t.mutedInfo?.muted,
+  audible: !!t.audible,
+  groupId: t.groupId,
+  windowId: t.windowId,
+  index: t.index,
+})
+async function chromeOp(cmd, a) {
+  const op = String(a.op || 'list')
+  if (cmd === 'tabop') {
+    const id = a.tabId
+    if (id == null && op !== 'closeOthers') throw new Error('give a tabId (browser_tabs lists them)')
+    if (op === 'pin' || op === 'unpin') return tabInfo(await chrome.tabs.update(id, { pinned: op === 'pin' }))
+    if (op === 'mute' || op === 'unmute') return tabInfo(await chrome.tabs.update(id, { muted: op === 'mute' }))
+    if (op === 'duplicate') return tabInfo(await chrome.tabs.duplicate(id))
+    if (op === 'reload') {
+      await chrome.tabs.reload(id)
+      return { reloaded: id }
+    }
+    if (op === 'discard') {
+      await chrome.tabs.discard(id)
+      return { discarded: id }
+    }
+    if (op === 'move')
+      return tabInfo(
+        await chrome.tabs.move(id, { index: a.index ?? -1, ...(a.windowId != null ? { windowId: a.windowId } : {}) }),
+      )
+    if (op === 'zoom') {
+      await chrome.tabs.setZoom(id, Number(a.zoom) || 1)
+      return { zoom: Number(a.zoom) || 1 }
+    }
+    throw new Error(`unknown tab action ${op} (pin, unpin, mute, unmute, duplicate, reload, discard, move, zoom)`)
+  }
+  if (cmd === 'windows') {
+    if (op === 'list')
+      return (await chrome.windows.getAll({ populate: true })).map((w) => ({
+        id: w.id,
+        focused: w.focused,
+        state: w.state,
+        type: w.type,
+        incognito: w.incognito,
+        width: w.width,
+        height: w.height,
+        tabs: (w.tabs || []).length,
+        activeTab: (w.tabs || []).find((t) => t.active)?.title,
+      }))
+    if (op === 'create') {
+      const w = await chrome.windows.create({
+        url: a.url ? fullUrl(a.url) : undefined,
+        state: a.state || 'normal',
+        focused: true,
+      })
+      return { id: w.id }
+    }
+    if (op === 'focus') {
+      await chrome.windows.update(a.windowId, { focused: true })
+      return { focused: a.windowId }
+    }
+    if (op === 'state') {
+      await chrome.windows.update(a.windowId, { state: a.state || 'normal' })
+      return { windowId: a.windowId, state: a.state || 'normal' }
+    }
+    if (op === 'resize') {
+      await chrome.windows.update(a.windowId, {
+        state: 'normal',
+        ...(a.width ? { width: a.width } : {}),
+        ...(a.height ? { height: a.height } : {}),
+        ...(a.left != null ? { left: a.left } : {}),
+        ...(a.top != null ? { top: a.top } : {}),
+      })
+      return { windowId: a.windowId }
+    }
+    if (op === 'close') {
+      await chrome.windows.remove(a.windowId)
+      return { closed: a.windowId }
+    }
+    throw new Error(`unknown window action ${op} (list, create, focus, state, resize, close)`)
+  }
+  if (cmd === 'groups') {
+    if (op === 'list') {
+      const gs = await chrome.tabGroups.query({})
+      const tabs = await chrome.tabs.query({})
+      return gs.map((g) => ({
+        id: g.id,
+        title: g.title,
+        color: g.color,
+        collapsed: g.collapsed,
+        windowId: g.windowId,
+        tabs: tabs.filter((t) => t.groupId === g.id).map((t) => ({ id: t.id, title: t.title })),
+      }))
+    }
+    if (op === 'add') {
+      const ids = (a.tabIds || []).map(Number)
+      if (!ids.length) throw new Error('give tabIds')
+      const gid = await chrome.tabs.group({ tabIds: ids, ...(a.groupId != null ? { groupId: a.groupId } : {}) })
+      if (a.title || a.color)
+        await chrome.tabGroups.update(gid, {
+          ...(a.title ? { title: a.title } : {}),
+          ...(a.color ? { color: a.color } : {}),
+        })
+      return { groupId: gid }
+    }
+    if (op === 'update') {
+      await chrome.tabGroups.update(a.groupId, {
+        ...(a.title != null ? { title: a.title } : {}),
+        ...(a.color ? { color: a.color } : {}),
+        ...(a.collapsed != null ? { collapsed: !!a.collapsed } : {}),
+      })
+      return { updated: a.groupId }
+    }
+    if (op === 'ungroup') {
+      await chrome.tabs.ungroup((a.tabIds || []).map(Number))
+      return { ungrouped: a.tabIds }
+    }
+    throw new Error(`unknown group action ${op} (list, add, update, ungroup)`)
+  }
+  if (cmd === 'bookmarks') {
+    const node = (b) => ({ id: b.id, title: b.title, url: b.url || undefined, folder: !b.url, parentId: b.parentId })
+    if (op === 'search') return (await chrome.bookmarks.search(String(a.q || ''))).slice(0, a.limit || 30).map(node)
+    if (op === 'tree') {
+      const walk = (n, d) => ({
+        ...node(n),
+        ...(n.children && d > 0 ? { children: n.children.slice(0, 60).map((c) => walk(c, d - 1)) } : {}),
+      })
+      return (await chrome.bookmarks.getTree()).map((t) => walk(t, a.depth || 2))
+    }
+    if (op === 'recent') return (await chrome.bookmarks.getRecent(a.limit || 15)).map(node)
+    if (op === 'add')
+      return node(
+        await chrome.bookmarks.create({
+          title: a.title || a.url || 'Untitled',
+          ...(a.url ? { url: fullUrl(a.url) } : {}),
+          ...(a.parentId ? { parentId: String(a.parentId) } : {}),
+        }),
+      )
+    if (op === 'update')
+      return node(
+        await chrome.bookmarks.update(String(a.id), {
+          ...(a.title != null ? { title: a.title } : {}),
+          ...(a.url ? { url: fullUrl(a.url) } : {}),
+        }),
+      )
+    if (op === 'remove') {
+      await chrome.bookmarks.removeTree(String(a.id))
+      return { removed: a.id }
+    }
+    throw new Error(`unknown bookmark action ${op} (search, tree, recent, add, update, remove)`)
+  }
+  if (cmd === 'history') {
+    if (op === 'search') {
+      const days = Number(a.days) || 7
+      return (
+        await chrome.history.search({
+          text: String(a.q || ''),
+          maxResults: Math.min(100, a.limit || 25),
+          startTime: Date.now() - days * 864e5,
+        })
+      ).map((h) => ({
+        title: h.title,
+        url: h.url,
+        visits: h.visitCount,
+        last: new Date(h.lastVisitTime).toISOString(),
+      }))
+    }
+    if (op === 'delete') {
+      await chrome.history.deleteUrl({ url: fullUrl(a.url) })
+      return { deleted: a.url }
+    }
+    throw new Error(`unknown history action ${op} (search, delete)`)
+  }
+  if (cmd === 'downloads') {
+    const item = (d) => ({
+      id: d.id,
+      file: d.filename,
+      url: d.url,
+      state: d.state,
+      bytes: d.totalBytes,
+      received: d.bytesReceived,
+      paused: d.paused,
+      error: d.error,
+    })
+    if (op === 'list')
+      return (
+        await chrome.downloads.search({
+          query: a.q ? [String(a.q)] : [],
+          orderBy: ['-startTime'],
+          limit: a.limit || 15,
+        })
+      ).map(item)
+    if (op === 'start') {
+      const id = await chrome.downloads.download({
+        url: fullUrl(a.url),
+        ...(a.filename ? { filename: String(a.filename) } : {}),
+      })
+      return { id }
+    }
+    if (op === 'cancel') {
+      await chrome.downloads.cancel(a.id)
+      return { cancelled: a.id }
+    }
+    if (op === 'pause') {
+      await chrome.downloads.pause(a.id)
+      return { paused: a.id }
+    }
+    if (op === 'resume') {
+      await chrome.downloads.resume(a.id)
+      return { resumed: a.id }
+    }
+    if (op === 'show') {
+      chrome.downloads.show(a.id)
+      return { shown: a.id }
+    }
+    if (op === 'open') {
+      await chrome.downloads.open(a.id)
+      return { opened: a.id }
+    }
+    throw new Error(`unknown download action ${op} (list, start, cancel, pause, resume, show, open)`)
+  }
+  if (cmd === 'recent') {
+    if (op === 'list')
+      return (await chrome.sessions.getRecentlyClosed({ maxResults: a.limit || 10 })).map((x) =>
+        x.tab
+          ? { sessionId: x.tab.sessionId, kind: 'tab', title: x.tab.title, url: x.tab.url }
+          : { sessionId: x.window.sessionId, kind: 'window', tabs: (x.window.tabs || []).length },
+      )
+    if (op === 'restore') {
+      const r = await chrome.sessions.restore(a.sessionId)
+      return { restored: !!r }
+    }
+    throw new Error(`unknown action ${op} (list, restore)`)
+  }
+  throw new Error(`unknown command ${cmd}`)
+}
+
+async function handle(cmd, a, s) {
+  if (['tabop', 'windows', 'groups', 'bookmarks', 'history', 'downloads', 'recent'].includes(cmd))
+    return chromeOp(cmd, a)
+  if (cmd === 'tabs') {
+    const tabs = await chrome.tabs.query({})
+    return tabs.map((t) => ({
+      id: t.id,
+      title: t.title,
+      url: t.url,
+      active: t.active,
+      windowId: t.windowId,
+      ...(t.id === s.tab ? { current: true } : {}),
+      ...(t.windowId === s.win ? { yours: true } : {}),
+    }))
+  }
+  if (cmd === 'open') {
+    const t = await openTab(s, fullUrl(a.url), a.foreground === true)
+    s.tab = t.id
+    await settle(t.id)
+    return { tabId: t.id, url: (await chrome.tabs.get(t.id)).url, after: await look(t.id, '') }
+  }
+  if (cmd === 'close') {
+    await chrome.tabs.remove(a.tabId)
+    if (s.tab === a.tabId) s.tab = null
+    return { closed: a.tabId }
+  }
+  const tab = await tabOf(a, s)
+  s.tab = tab.id
+  if (cmd === 'navigate') {
+    if (a.action === 'back') await chrome.tabs.goBack(tab.id)
+    else if (a.action === 'forward') await chrome.tabs.goForward(tab.id)
+    else if (a.action === 'reload') await chrome.tabs.reload(tab.id)
+    else if (a.url) await chrome.tabs.update(tab.id, { url: fullUrl(a.url) })
+    else throw new Error('give a url or an action')
+    await settle(tab.id)
+    const t = await chrome.tabs.get(tab.id)
+    return { tabId: t.id, url: t.url, title: t.title, after: await look(t.id, '') }
+  }
+  if (cmd === 'screenshot') {
+    // a picture of a page that is still being drawn (a canvas app) can fail or hang: try again, a few times. No window is brought to the front for it.
+    const shot = await whileShown(tab, s, () => shootTab(tab))
+    let view = null
+    try {
+      view = await inPage(tab.id, 'snapshot', [{ compact: true, maxElements: 1, maxText: 1 }])
+    } catch {
+      /* a browser page: the picture alone */
+    }
+    return {
+      url: tab.url,
+      mimeType: 'image/jpeg',
+      data: shot.data.split(',')[1],
+      ...(shot.viewport ? { pictureScale: shot.scale, viewport: shot.viewport } : {}),
+      ...(view?.scroll && { scroll: view.scroll }),
+      note: 'A point on this picture is clicked with browser_click { x, y, picture: true }; browser_snapshot gives refs, which are more exact.',
+    }
+  }
+  if (cmd === 'wait') {
+    await sleep(Math.max(0.2, Math.min(10, a.seconds || 1)) * 1000)
+    return { waited: a.seconds, after: await look(tab.id, tab.url) }
+  }
+  if (cmd === 'activate') {
+    await chrome.tabs.update(tab.id, { active: true })
+    await chrome.windows.update(tab.windowId, { focused: true })
+    return { tabId: tab.id, url: tab.url, title: tab.title }
+  }
+  if (cmd === 'snapshot') return inPage(tab.id, 'snapshot', [{ maxText: a.maxText, maxElements: a.maxElements }])
+  if (cmd === 'find') return inPage(tab.id, 'find', [String(a.query || ''), a.limit || 20])
+  if (cmd === 'waitfor') {
+    // only a number of seconds given: a plain wait
+    if (!a.text && !a.textGone && !a.selector && !a.url) {
+      await sleep(Math.max(0.2, Math.min(20, Number(a.seconds) || 1)) * 1000)
+      return { waited: Number(a.seconds) || 1, after: await look(tab.id, tab.url) }
+    }
+    // the wait runs inside the page; when the page navigates meanwhile (a click that loads the next page), it is started again there
+    const until = Date.now() + Math.min(20000, (Number(a.seconds) || 10) * 1000)
+    for (;;) {
+      const left = until - Date.now()
+      try {
+        return await inPage(tab.id, 'waitfor', [
+          { text: a.text, textGone: a.textGone, selector: a.selector, url: a.url },
+          Math.max(300, left),
+        ])
+      } catch (e) {
+        if (/still not there|not a valid selector|say what to wait for/.test(String(e.message)) || left < 600) throw e
+        await sleep(300)
+      }
+    }
+  }
+  if (cmd === 'eval') return evalInPage(tab.id, a.code)
+  // an action: do it, let the page settle, and say what the page looks like now
+  const before = tab.url
+  let result,
+    lookAt = tab.id
+  if (cmd === 'click') {
+    // a link that opens a new tab: follow it, and say so (the agent's next commands go to that tab)
+    let opened = null
+    const onNew = (t) => {
+      if (t.openerTabId === tab.id) opened = t
+    }
+    chrome.tabs.onCreated.addListener(onNew)
+    try {
+      result = await inPage(tab.id, 'click', [
+        a.ref ?? null,
+        a.x ?? null,
+        a.y ?? null,
+        {
+          button: a.button,
+          double: !!a.double,
+          force: !!a.force,
+          picture: !!a.picture,
+          ...(a.picture ? { offset: offsetFor(tab.id) } : {}),
+        },
+      ])
+      await sleep(250)
+    } finally {
+      chrome.tabs.onCreated.removeListener(onNew)
+    }
+    if (opened) {
+      s.tab = opened.id
+      lookAt = opened.id
+      await settle(opened.id, 10000)
+      result.openedTab = {
+        tabId: opened.id,
+        url: (await chrome.tabs.get(opened.id).catch(() => ({}))).url,
+        note: 'the click opened a new tab, which is now the one you work in',
+      }
+    } else if (result.navigated) await settle(tab.id, 8000)
+  } else if (cmd === 'hover') result = await inPage(tab.id, 'hover', [a.ref])
+  else if (cmd === 'type')
+    result = await inPage(tab.id, 'type', [
+      a.ref ?? null,
+      String(a.text ?? ''),
+      a.clear == null ? null : !!a.clear,
+      !!a.submit,
+    ])
+  else if (cmd === 'fill') result = await inPage(tab.id, 'fill', [Array.isArray(a.fields) ? a.fields : []])
+  else if (cmd === 'select') result = await inPage(tab.id, 'select', [a.ref, String(a.value ?? '')])
+  else if (cmd === 'press') result = await inPage(tab.id, 'press', [String(a.key || '')])
+  else if (cmd === 'scroll')
+    result = await inPage(tab.id, 'scroll', [String(a.direction || 'down'), Number(a.amount) || 1, a.ref ?? null])
+  else throw new Error(`unknown command ${cmd}`)
+  return { ...result, after: await look(lookAt, before) }
+}
+// what the page looks like after an action: a short snapshot of what is on screen, or why there is none (still loading, or a browser page)
+async function look(tabId, before) {
+  try {
+    await sleep(350)
+    const t = await chrome.tabs.get(tabId)
+    if (t.status === 'loading') await settle(tabId, 6000)
+    const snap = await inPage(tabId, 'snapshot', [{ compact: true }])
+    return { ...snap, ...(snap.url !== before ? { addressChanged: true } : {}) }
+  } catch (e) {
+    return { unavailable: String(e?.message || e).slice(0, 160) }
+  }
+}
+
+// ── the side panel, the toolbar, the menus and the shortcut ──
+const onInstall = () => {
+  try {
+    chrome.sidePanel?.setPanelBehavior({ openPanelOnActionClick: false })
+  } catch {
+    /* an older Chrome: the popup has the button */
+  }
+  chrome.contextMenus.removeAll(() => {
+    chrome.contextMenus.create({
+      id: 'zod-panel',
+      title: 'Open Zod side panel',
+      contexts: ['page', 'selection', 'action'],
+    })
+  })
+}
+chrome.runtime.onInstalled.addListener(onInstall)
+chrome.runtime.onStartup.addListener(onInstall)
+chrome.contextMenus.onClicked.addListener(async (info, tab) => {
+  if (info.menuItemId === 'zod-panel' && tab && chrome.sidePanel) {
+    chrome.sidePanel.open({ tabId: tab.id }).catch(() => {})
+    return
+  }
+})
+chrome.commands.onCommand.addListener((cmd, tab) => {
+  if (cmd === 'open-panel' && tab && chrome.sidePanel) chrome.sidePanel.open({ tabId: tab.id }).catch(() => {})
+})

@@ -1,0 +1,40 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>
+  :root { color-scheme: dark; --bg: #1c1c1c; --card: #262626; --card2: #2e2e2e; --line: #363636; --fg: #ececec; --mut: #9a9a9a; --pri: #3b82f6; --priSoft: rgba(59,130,246,.16); --ok: #22c55e; --bad: #f87171 }
+  @media (prefers-color-scheme: light) { :root { color-scheme: light; --bg: #fafafa; --card: #f0f0f0; --card2: #e8e8e8; --line: #dcdcdc; --fg: #1a1a1a; --mut: #6b6b6b; --pri: #1d63e0; --priSoft: rgba(29,99,224,.12) } }
+  * { box-sizing: border-box } body { width: 340px; margin: 0; padding: 14px; font: 13.5px/1.5 system-ui, -apple-system, 'Segoe UI', sans-serif; background: var(--bg); color: var(--fg); -webkit-font-smoothing: antialiased }
+  button { font: inherit; color: inherit; cursor: pointer } svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; flex: none } [hidden] { display: none !important }
+  .top { display: flex; align-items: center; gap: 10px; margin-bottom: 12px } .top b { font-size: 14px } .top small { display: block; color: var(--mut); font-size: 12px; line-height: 1.35; font-weight: 400 } .dot { width: 9px; height: 9px; border-radius: 50%; background: #777; margin-left: auto; flex: none } .dot.on { background: var(--ok) } .dot.err { background: var(--bad) }
+  .go { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-bottom: 12px }
+  .btn { display: flex; align-items: center; justify-content: center; gap: 6px; padding: 9px 10px; border-radius: 10px; border: 1px solid var(--line); background: var(--card); font-weight: 500; text-decoration: none; text-align: center } .btn:hover { background: var(--card2) } .btn.primary { background: var(--fg); color: var(--bg); border-color: var(--fg) } .btn.primary:hover { opacity: .9 }
+  .group { border: 1px solid var(--line); border-radius: 12px; background: var(--card); overflow: hidden } .row { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 9px 12px } .row + .row { border-top: 1px solid var(--line) } .row small { display: block; color: var(--mut); font-size: 11.5px; line-height: 1.35 }
+  .sw { width: 36px; height: 20px; padding: 2px; border-radius: 999px; background: #555; border: 0; flex: none } .sw i { display: block; width: 16px; height: 16px; border-radius: 50%; background: #fff; transition: transform .15s } .sw.on { background: var(--ok) } .sw.on i { transform: translateX(16px) }
+  .foot { display: flex; align-items: center; justify-content: space-between; margin-top: 12px; font-size: 12px } a.link { color: var(--pri); text-decoration: none } .linkbtn { border: 0; background: transparent; color: var(--pri); padding: 0; font-size: 12px }
+  details { margin-top: 10px; font-size: 12px; color: var(--mut) } summary { cursor: pointer } label { display: block; margin: 8px 0 4px } input { width: 100%; padding: 7px 10px; border-radius: 8px; border: 1px solid var(--line); background: var(--card); color: var(--fg); font: inherit; outline: 0 } input:focus { border-color: var(--pri) }
+  :root { --logo-c: #ef4444 } :root[data-link="on"] { --logo-c: #22c55e } .plogo { width: 26px; height: 29px; flex: none } .zlogo { display: block; width: 100%; height: 100% } .zlogo path { fill: var(--logo-c); transition: fill .4s }
+  .hosts { margin: 0 0 12px; border: 1px solid var(--line); border-radius: 12px; background: var(--card); color: var(--fg); font-size: 12.5px } .hosts summary { padding: 9px 12px; list-style: none; display: flex; align-items: center; justify-content: space-between; gap: 8px } .hosts summary::-webkit-details-marker { display: none } .hosts summary::after { content: '›'; color: var(--mut); transition: transform .15s } .hosts[open] summary::after { transform: rotate(90deg) } .hostlist { max-height: 132px; overflow: auto; border-top: 1px solid var(--line); padding: 4px 0 } .hostrow { display: flex; justify-content: space-between; gap: 10px; padding: 4px 12px; color: var(--mut) } .hostrow b { color: var(--fg); font-weight: 500 }
+  .who { margin-top: 12px; font-size: 12px; color: var(--mut) } .who label { display: block; margin: 0 0 4px } .who input { width: 100% }
+  body.off .go, body.off .group, body.off .who, body.off details:not(.hosts) { display: none }
+</style>
+<div class="top"><span class="plogo"><svg class="zlogo" viewBox="96 76 320 360" aria-hidden="true"><path fill-rule="evenodd" d=""/></svg></span><div><b id="title">Zod</b><small id="msg">Looking for Zod…</small></div></div>
+<div class="go">
+  <button class="btn primary" id="panel"><svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M15 4v16"/></svg>Open chat panel</button>
+  <button class="btn" id="app"><svg viewBox="0 0 24 24"><path d="M14 4h6v6M20 4l-9 9M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5"/></svg>Open web view</button>
+</div>
+<details class="hosts" id="linksBox" hidden><summary id="hostsSum"></summary><div class="hostlist" id="hostList"></div></details>
+<div class="group">
+  <div class="row"><span>Let Zod use Chrome<small id="ctl">Read and act in your tabs, asking first.</small></span><button class="sw" id="sw" aria-label="Let Zod use Chrome"><i></i></button></div>
+  <div class="row"><span>Pictures when Chrome is behind<small>Lets Zod take a picture of a window that is not in front. Chrome shows a "debugging" bar for a moment.</small></span><button class="sw" id="dbg" aria-label="Pictures when Chrome is behind"><i></i></button></div>
+  <div class="row"><span>Zod tab on websites<small>A small logo tab on every page.</small></span><button class="sw" id="tk" aria-label="Show the Zod tab on websites"><i></i></button></div>
+</div>
+<div class="who" id="whoBox"><label for="profileLabel">This Chrome profile is called (agents use it to tell your profiles apart)</label><input id="profileLabel" maxlength="40" placeholder="Work, Personal, Shop…" autocomplete="off"></div>
+<div class="foot"><a class="link" id="get" target="_blank">Get the Zod desktop app</a><button class="linkbtn" id="pair">Connect again</button></div>
+<button class="btn" id="copy" style="width:100%;margin-top:10px">Copy setup for another agent</button>
+<details><summary>Advanced: address and pairing token</summary>
+  <label for="address">Zod address</label><input id="address" placeholder="http://127.0.0.1:8790">
+  <label for="token">Pairing token (found by itself; paste only if asked)</label><input id="token" placeholder="token" autocomplete="off">
+  <div class="foot"><span></span><button class="btn" id="save" style="padding:6px 12px">Save and connect</button></div>
+</details>
+<script src="logo.js"></script>
+<script type="module" src="popup.js"></script>
