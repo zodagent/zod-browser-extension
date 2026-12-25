@@ -21,10 +21,10 @@ export async function isFront(tab) {
   }
 }
 
-/** The optional "debugger" permission, which the person gives in the popup: it lets a picture be taken of a window that is not in front. */
+/** The "debugger" permission (Chrome cannot make it optional) used only when the person turns "Pictures when Chrome is behind" on in the popup: it lets a picture be taken of a window that is not in front. */
 export async function canDebug() {
   try {
-    return !!chrome.debugger && (await chrome.permissions.contains({ permissions: ['debugger'] }))
+    return !!chrome.debugger && !!(await chrome.storage.local.get({ debugPictures: false })).debugPictures
   } catch {
     return false
   }

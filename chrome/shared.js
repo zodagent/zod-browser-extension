@@ -17,7 +17,7 @@ const get = async (url, ms = 900) => {
 }
 
 export const settings = () =>
-  chrome.storage.local.get({ address: DEFAULT_ADDRESS, token: '', paused: false, ticker: true })
+  chrome.storage.local.get({ address: DEFAULT_ADDRESS, token: '', paused: false, ticker: true, debugPictures: false })
 
 // the app to show in the side panel and the popup: the Zod app when it runs, else a bridge; { address, hello } or null
 export async function findApp(saved) {

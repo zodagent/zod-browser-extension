@@ -1,13 +1,14 @@
 {
   "manifest_version": 3,
   "name": "Zod Browser",
-  "version": "1.17.0",
+  "version": "1.17.1",
   "description": "Zod in Chrome: a chat side panel and a small tab on each website, and the agent's hands in your browser (pages, tabs, windows, groups, bookmarks, history, downloads), logged in as you. It works with the Zod desktop app on this computer.",
   "permissions": [
     "activeTab",
     "alarms",
     "bookmarks",
     "contextMenus",
+    "debugger",
     "downloads",
     "history",
     "scripting",
@@ -17,7 +18,6 @@
     "tabGroups",
     "tabs"
   ],
-  "optional_permissions": ["debugger"],
   "host_permissions": ["<all_urls>"],
   "background": {
     "service_worker": "background.js",

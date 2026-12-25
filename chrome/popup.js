@@ -11,7 +11,7 @@ async function show() {
   $('token').value = cfg.token
   sw('sw', !cfg.paused)
   sw('tk', cfg.ticker !== false)
-  sw('dbg', await chrome.permissions.contains({ permissions: ['debugger'] }).catch(() => false))
+  sw('dbg', cfg.debugPictures === true)
   const [s, f] = await Promise.all([
     chrome.runtime.sendMessage({ type: 'state' }).catch(() => null),
     chrome.runtime.sendMessage({ type: 'find' }).catch(() => null),
@@ -93,11 +93,9 @@ $('tk').onclick = async () => {
   await chrome.storage.local.set({ ticker: cfg.ticker === false })
   void show()
 }
-// the permission to take a picture of a window that is behind (the debugging protocol): asked for here, in a click, because Chrome only asks then
+// whether to use the debugging protocol to take a picture of a window that is behind (the "debugger" permission is granted at install: Chrome cannot make it optional)
 $('dbg').onclick = async () => {
-  const has = await chrome.permissions.contains({ permissions: ['debugger'] }).catch(() => false)
-  if (has) await chrome.permissions.remove({ permissions: ['debugger'] }).catch(() => {})
-  else await chrome.permissions.request({ permissions: ['debugger'] }).catch(() => false)
+  await chrome.storage.local.set({ debugPictures: cfg.debugPictures !== true })
   void show()
 }
 $('copy').onclick = async () => {
