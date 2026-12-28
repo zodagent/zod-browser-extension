@@ -160,7 +160,7 @@ Chrome shows a long list when you load the extension. It is long because the ext
 
 ## Privacy and security
 
-- **Everything is on `127.0.0.1`.** The extension looks only at ports 8780 to 8789 (the daemon) and 8790 to 8799 (the older Zod desktop app) on this computer, never at the internet.
+- **Everything is on `127.0.0.1`.** The extension looks only at ports 8780 to 8789 (the daemon) and 8790 to 8799 (the older Zod desktop app, whose repository is archived) on this computer, never at the internet.
 - **A host takes commands only with a token.** The extension asks the host for a pairing token and checks that it is accepted before opening a socket. A host must refuse any request whose `Origin` is a web page: only `chrome-extension://…` origins, or none, may use the endpoints. See [PROTOCOL.md](PROTOCOL.md).
 - **No analytics, no account, no remote server.** The only thing that leaves your computer is what a page itself loads, and what the model you chose is sent by your agent, not by this extension.
 - **You choose which hosts to trust.** A program on this computer that speaks the protocol can drive your Chrome: that is the point. Run only hosts you installed, keep the popup switch off when you do not use agents, and on a shared computer switch off the daemon's self-pairing with `zod-daemon access pairing off`.
