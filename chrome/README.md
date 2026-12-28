@@ -27,6 +27,10 @@ Use the switch in the popup to pause the agent's control at any time; the side p
 
 The agent then has `browser_tabs`, `browser_open`, `browser_navigate`, `browser_snapshot`, `browser_screenshot`, `browser_click`, `browser_type`, `browser_select`, `browser_press`, `browser_scroll`, `browser_wait`, `browser_find`, `browser_fill`, `browser_wait_for`, `browser_hover`, `browser_eval`, `browser_activate` and `browser_close_tab`.
 
+## Version 1.18.1: no strip over the chat
+
+- The thin strip above the side panel ("Zod daemon · 127.0.0.1:8780", *Pair again*) is gone: the panel is the web app, full height. How the daemon stands is now the web app's own connection icon in its header, before the bell (green: daemon and Chrome connected; amber: half-way; red: not running). Pressing it files the answer as a notification and, when the app is not paired, asks the panel to pair it again by itself (`zod-pair-again`); no banner is drawn over the screen. This needs the web app that has the icon (the `zod-pwa` repository); the panel works without it, only without the icon.
+
 ## Version 1.18: the daemon is the host; the extension offers to install it
 
 The extension has one job (hands inside Chrome); reaching it is the daemon's job, and the chat is the web app's.

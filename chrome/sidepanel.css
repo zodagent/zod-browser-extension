@@ -5,8 +5,6 @@ html, body { height: 100%; margin: 0; background: var(--bg); color: var(--fg); f
 body { display: flex; flex-direction: column }
 [hidden] { display: none !important }
 #app { display: block; flex: 1; min-height: 0; width: 100%; border: 0 }
-.bar { display: flex; align-items: center; gap: 8px; padding: 5px 12px; border-bottom: 1px solid var(--line); font-size: 11.5px; color: var(--mut); flex: none }
-.bar .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--ok); flex: none } .bar span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
 .down { flex: 1; margin: auto; padding: 24px; text-align: center; display: flex; flex-direction: column; gap: 12px; align-items: center; justify-content: center }
 .down h2 { margin: 0; font-size: 16px }
 .down p { margin: 0; color: var(--mut); max-width: 20rem }

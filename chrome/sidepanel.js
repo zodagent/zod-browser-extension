@@ -32,7 +32,7 @@ function offline(title, message, { install = true } = {}) {
   $('install').textContent = install ? 'Download page instead' : 'Open the Zod web app'
   $('install').href = install ? DAEMON_DOWNLOAD_URL : WEB_APP_URL
   $('retry').hidden = false
-  $('pair').hidden = $('bar').hidden = true
+  $('pair').hidden = true
   pairing = false
   shownAt = ''
 }
@@ -79,7 +79,7 @@ async function look() {
     frame.src = `${app.address}/?panel=1&zod_win=${encodeURIComponent(key.token)}`
   }
   down.hidden = true
-  $('pair').hidden = $('bar').hidden = true
+  $('pair').hidden = true
   frame.hidden = false
   // keep watching: the app may be closed, or start again on another port
   timer = setTimeout(look, 10000)
@@ -104,8 +104,6 @@ function loadWebApp(app, code) {
   down.hidden = true
   $('pair').hidden = true
   pairing = false
-  $('barTxt').textContent = `Zod daemon · ${app.address.replace(/^https?:\/\//, '')}`
-  $('bar').hidden = false
   frame.hidden = false
   frameOrigin = PWA_ORIGIN
   // with a code the app pairs itself from the address (it clears it afterwards); a fresh load is forced so it runs
@@ -139,7 +137,6 @@ function askPairing(app, { old = false } = {}) {
   pairing = true
   frame.hidden = true
   down.hidden = true
-  $('bar').hidden = true
   $('pair').hidden = false
   shownAt = ''
   $('pairNote').hidden = !old
@@ -163,17 +160,12 @@ function askPairing(app, { old = false } = {}) {
 async function showWebApp(app) {
   if (pairing || busy) return // the person is on the pairing step, or one is being arranged
   const { pwaPaired } = await chrome.storage.local.get({ pwaPaired: '' })
-  $('rePair').onclick = async () => {
-    await chrome.storage.local.set({ pwaPaired: '' })
-    shownAt = ''
-    void look()
-  }
   if (pwaPaired === portOf(app)) return loadWebApp(app)
   // not paired in this panel yet: the daemon gives a code, the app takes it
   busy = true
   try {
     frame.hidden = true
-    $('pair').hidden = $('bar').hidden = true
+    $('pair').hidden = true
     down.hidden = false
     $('downTitle').textContent = 'Connecting the chat…'
     $('downMsg').textContent = ''
@@ -187,6 +179,14 @@ async function showWebApp(app) {
     busy = false
   }
 }
+// The web app's connection icon (in its header) asks for a fresh pairing when it finds itself unpaired: the panel forgets the old one and arranges a new one.
+addEventListener('message', async (e) => {
+  if (e.origin !== PWA_ORIGIN || e.source !== frame.contentWindow || e.data?.type !== 'zod-pair-again') return
+  await chrome.storage.local.set({ pwaPaired: '' })
+  shownAt = ''
+  pairing = false
+  void look()
+})
 $('copyPair').onclick = async () => {
   try {
     await navigator.clipboard.writeText('zod-daemon pair')
