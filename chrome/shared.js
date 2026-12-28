@@ -17,7 +17,7 @@ const get = async (url, ms = 900) => {
 }
 
 export const settings = () =>
-  chrome.storage.local.get({ address: DEFAULT_ADDRESS, token: '', paused: false, ticker: true, debugPictures: false, sharePage: true })
+  chrome.storage.local.get({ address: DEFAULT_ADDRESS, token: '', paused: false, ticker: true, debugPictures: true, sharePage: true })
 
 // the host to show in the side panel and the popup: the Zod app when it runs, else the daemon; { address, hello } or null
 export async function findApp(saved) {

@@ -53,16 +53,16 @@ Host → extension: `{ "id": 7, "cmd": "click", "args": { "ref": 3 }, "agent": "
 | `snapshot` | `tabId?`, `maxText?`, `maxElements?` | Page text and numbered elements (`ref`) |
 | `find` | `query`, `limit?`, `tabId?` | Text on the page → a `ref` for what holds it |
 | `waitfor` | `text?`, `textGone?`, `selector?`, `url?`, `seconds?`, `tabId?` | Wait for a condition (at most 20 s) |
-| `click` | `ref?` or `x`,`y`, `picture?`, `button?`, `double?`, `force?`, `tabId?` | Click |
+| `click` | `ref?` or `x`,`y`, `picture?`, `button?`, `double?`, `force?`, `real?`, `tabId?` | Click. By `ref`, the click is a real (trusted) mouse event through the debugger when nothing covers the element (`real: false` keeps the page-level click); the answer says `real: true` (1.19) |
 | `hover` | `ref`, `tabId?` | Pointer over an element |
-| `type` | `ref?`, `text`, `clear?`, `submit?`, `tabId?` | Type like a keyboard |
+| `type` | `ref?`, `text`, `clear?`, `submit?`, `tabId?` | Type like a keyboard. A `text` that is an absolute path (or several, one per line) typed into a file input uploads the file(s); `file:/abs/path` typed on a button that opens a file picker clicks it and supplies the file(s) (1.19, through the debugger) |
 | `fill` | `fields: [{ ref, value }` or `{ ref, checked }]`, `tabId?` | Fill several fields |
 | `select` | `ref`, `value`, `tabId?` | Choose a dropdown option |
 | `press` | `key`, `tabId?` | Key or combination (`Enter`, `Control+a`, `Space`) |
 | `scroll` | `direction` (`up`, `down`, `top`, `bottom`, `to`), `amount?`, `ref?`, `tabId?` | Scroll |
 | `wait` | `seconds`, `tabId?` | Wait up to 10 s, then look |
-| `eval` | `code`, `tabId?` | JavaScript in the page (body of an async function) |
-| `screenshot` | `tabId?` | `{ data (base64 JPEG), mimeType, viewport, … }` |
+| `eval` | `code`, `tabId?` | JavaScript in the page (body of an async function). A page whose Content Security Policy forbids eval is served through the debugger instead (`via: "debugger"`, 1.19) |
+| `screenshot` | `tabId?` | `{ data (base64 JPEG), mimeType, viewport, … }`. A window that is behind others is captured through the debugger (1.19) |
 | `activate` | `tabId` | Bring a tab to the front |
 | `close` | `tabId` | Close a tab |
 | `tabop` | `op` (`pin`, `unpin`, `mute`, `unmute`, `duplicate`, `reload`, `discard`, `move`, `zoom`), `tabId`, `index?`, `windowId?`, `zoom?` | One tab |

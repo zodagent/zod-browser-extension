@@ -8,6 +8,7 @@ import './logo.js'
 import { connect, initHosts, links, state, summary } from './hosts.js'
 import { findApp, settings } from './shared.js'
 import { offsetFor, shootTab } from './window-shot.js'
+import * as cdp from './cdp.js'
 
 const cfg = () => settings()
 // the toolbar icon is the logo, moving as the app's does: green while Zod is connected, red when not (no badge, no dot)
@@ -121,7 +122,7 @@ const describe = (cmd, a) =>
           .slice(0, 40),
     click: 'clicking…',
     hover: 'pointing…',
-    type: 'typing…',
+    type: a.text && /^\s*file:/.test(String(a.text)) ? 'adding a file…' : 'typing…',
     fill: 'filling in a form…',
     select: 'choosing an option…',
     press: `pressing ${a.key || 'a key'}`,
@@ -207,7 +208,13 @@ async function closeIdleWindows() {
 }
 chrome.alarms.onAlarm.addListener(() => void closeIdleWindows())
 async function activeTab() {
-  const [t] = await chrome.tabs.query({ active: true, lastFocusedWindow: true })
+  // Only an ordinary browser window: an installed app (the Zod PWA, a web app) or a popup is somebody's own window, never the agent's to drive.
+  const wins = await chrome.windows.getAll({ windowTypes: ['normal'] })
+  const ok = new Set(wins.map((w) => w.id))
+  const [last] = await chrome.tabs.query({ active: true, lastFocusedWindow: true })
+  if (last && ok.has(last.windowId)) return last
+  const tabs = (await chrome.tabs.query({ active: true })).filter((t) => ok.has(t.windowId))
+  const t = tabs.find((x) => wins.find((w) => w.id === x.windowId)?.focused) || tabs[0]
   if (!t) throw new Error('no browser tab is open')
   return t
 }
@@ -332,7 +339,7 @@ async function inPage(tabId, name, args = []) {
       target: { tabId },
       func: async (n, a) => {
         const z = globalThis.__zod
-        if (z?.v !== 3) return { missing: true }
+        if (z?.v !== 5) return { missing: true }
         try {
           return { ok: true, result: await z[n](...a) }
         } catch (e) {
@@ -646,6 +653,52 @@ async function chromeOp(cmd, a) {
   throw new Error(`unknown command ${cmd}`)
 }
 
+// A click a person's mouse would make (a trusted event: menus, file pickers and "is this a person" checks react to it). null when it cannot be done, so
+// the page-level click runs instead: the debugger is busy, the element is covered, or it is out of view.
+async function realClickRef(tabId, a, before) {
+  try {
+    const loc = await inPage(tabId, 'locate', [a.ref])
+    if (loc.covered || !loc.inView) return null
+    await cdp.realClick(tabId, loc.x, loc.y, { button: a.button, double: !!a.double })
+    await sleep(250)
+    const now = (await chrome.tabs.get(tabId)).url
+    return { clicked: a.ref, real: true, tag: loc.tag, label: loc.label, ...(now !== before ? { navigated: true } : {}) }
+  } catch {
+    return null
+  }
+}
+// The paths in a browser_type text that means "put this file there": one per line (or separated by |), each absolute, with or without a leading file:
+const asPaths = (text) => {
+  const t = String(text ?? '')
+  const parts = t
+    .split(/\n|\|/)
+    .map((x) => x.trim())
+    .filter(Boolean)
+    .map((x) => x.replace(/^file:(\/\/)?/i, ''))
+  return parts.length && parts.every((x) => /^(\/|~\/|[A-Za-z]:[\\/])/.test(x)) ? parts : null
+}
+// browser_type { ref, text: "/home/me/photo.png" } on a file input, or "file:/home/me/photo.png" on a button that opens the file picker, uploads the file(s)
+async function uploadFromType(tabId, a) {
+  const files = asPaths(a.text)
+  if (!files) return null
+  const explicit = /^\s*file:/i.test(String(a.text))
+  const loc = await inPage(tabId, 'locate', [a.ref])
+  if (!loc.file && !explicit) return null // an ordinary field that happens to be given a path: typed as text
+  if (loc.file) {
+    const mark = 'data-zod-mark'
+    await inPage(tabId, 'mark', [a.ref, mark, true])
+    try {
+      const r = await cdp.setFiles(tabId, files, { mark })
+      return { uploaded: files, ...r, note: 'the page may need a moment to show the file' }
+    } finally {
+      await inPage(tabId, 'mark', [a.ref, mark, false]).catch(() => {})
+    }
+  }
+  const r = await cdp.setFiles(tabId, files, {
+    open: () => cdp.realClick(tabId, loc.x, loc.y, { button: a.button }),
+  })
+  return { uploaded: files, ...r, note: 'the page may need a moment to show the file' }
+}
 async function handle(cmd, a, s) {
   if (['tabop', 'windows', 'groups', 'bookmarks', 'history', 'downloads', 'recent'].includes(cmd))
     return chromeOp(cmd, a)
@@ -689,7 +742,17 @@ async function handle(cmd, a, s) {
   }
   if (cmd === 'screenshot') {
     // a picture of a page that is still being drawn (a canvas app) can fail or hang: try again, a few times. No window is brought to the front for it.
-    const shot = await whileShown(tab, s, () => shootTab(tab))
+    let shot
+    try {
+      shot = await whileShown(tab, s, () => shootTab(tab))
+    } catch (e) {
+      // Chrome is behind other windows (or the picture hung): the debugger takes it without needing the window in front
+      try {
+        shot = { data: await cdp.picture(tab.id), scale: 1, offset: { x: 0, y: 0 }, viewport: null }
+      } catch {
+        throw e
+      }
+    }
     let view = null
     try {
       view = await inPage(tab.id, 'snapshot', [{ compact: true, maxElements: 1, maxText: 1 }])
@@ -737,7 +800,32 @@ async function handle(cmd, a, s) {
       }
     }
   }
-  if (cmd === 'eval') return evalInPage(tab.id, a.code)
+  if (cmd === 'eval') {
+    // browser_eval { code: "//zod:upload <css selector> <absolute path>" } puts the file(s) into that file input, hidden or not (one path per line or separated by |)
+    const up = /^\s*\/\/\s*zod:upload\s+(\S+)\s+([\s\S]+)$/.exec(String(a.code || ''))
+    if (up) {
+      const files = asPaths(up[2])
+      if (!files) throw new Error('give absolute file paths after the selector')
+      const mark = 'data-zod-mark'
+      const hit = await cdp.evaluate(
+        tab.id,
+        `const e = document.querySelector(${JSON.stringify(up[1])}); if (!e) return false; e.setAttribute('${mark}', '1'); return true`,
+      )
+      if (hit.result !== 'true') throw new Error(`no element matches ${up[1]}`)
+      try {
+        return { uploaded: files, ...(await cdp.setFiles(tab.id, files, { mark })) }
+      } finally {
+        await cdp.evaluate(tab.id, `document.querySelector('[${mark}]')?.removeAttribute('${mark}')`).catch(() => {})
+      }
+    }
+    // a page whose Content Security Policy forbids eval (most big sites) refuses the in-page way: the debugger runs the code instead
+    try {
+      return await evalInPage(tab.id, a.code)
+    } catch (e) {
+      if (!/Content Security Policy|unsafe-eval|security policy|Trusted Type/i.test(String(e?.message || e))) throw e
+      return cdp.evaluate(tab.id, a.code)
+    }
+  }
   // an action: do it, let the page settle, and say what the page looks like now
   const before = tab.url
   let result,
@@ -750,7 +838,8 @@ async function handle(cmd, a, s) {
     }
     chrome.tabs.onCreated.addListener(onNew)
     try {
-      result = await inPage(tab.id, 'click', [
+      if (a.ref != null && !a.force && !a.picture && a.real !== false) result = await realClickRef(tab.id, a, before)
+      result ||= await inPage(tab.id, 'click', [
         a.ref ?? null,
         a.x ?? null,
         a.y ?? null,
@@ -779,12 +868,14 @@ async function handle(cmd, a, s) {
     } else if (result.navigated) await settle(tab.id, 8000)
   } else if (cmd === 'hover') result = await inPage(tab.id, 'hover', [a.ref])
   else if (cmd === 'type')
-    result = await inPage(tab.id, 'type', [
+    result =
+      (a.ref != null && (await uploadFromType(tab.id, a))) ||
+      (await inPage(tab.id, 'type', [
       a.ref ?? null,
       String(a.text ?? ''),
       a.clear == null ? null : !!a.clear,
       !!a.submit,
-    ])
+    ]))
   else if (cmd === 'fill') result = await inPage(tab.id, 'fill', [Array.isArray(a.fields) ? a.fields : []])
   else if (cmd === 'select') result = await inPage(tab.id, 'select', [a.ref, String(a.value ?? '')])
   else if (cmd === 'press') result = await inPage(tab.id, 'press', [String(a.key || '')])

@@ -3,6 +3,7 @@
 // (tab strip and toolbar) and a margin for the desktop, so a browser screenshot looks like a desktop screenshot in the chat.
 // The page is drawn 1:1 inside the frame: nothing is cropped or stretched, and a point on the picture still maps to the page
 // (take the frame off with offset, then divide by scale). When the window's size cannot be read, the plain page picture is returned.
+import { picture } from './cdp.js'
 
 const MARGIN = 24
 
@@ -21,10 +22,10 @@ export async function isFront(tab) {
   }
 }
 
-/** The "debugger" permission (Chrome cannot make it optional) used only when the person turns "Pictures when Chrome is behind" on in the popup: it lets a picture be taken of a window that is not in front. */
+/** The "debugger" permission (Chrome cannot make it optional) lets a picture be taken of a window that is not in front. On unless the person turned "Pictures when Chrome is behind" off in the popup. */
 export async function canDebug() {
   try {
-    return !!chrome.debugger && !!(await chrome.storage.local.get({ debugPictures: false })).debugPictures
+    return !!chrome.debugger && !!(await chrome.storage.local.get({ debugPictures: true })).debugPictures
   } catch {
     return false
   }
@@ -32,14 +33,7 @@ export async function canDebug() {
 
 /** The page as a picture through the debugging protocol (Page.captureScreenshot): it works for a window that is behind others or on another desktop. */
 async function debuggerShot(tab) {
-  const target = { tabId: tab.id }
-  await chrome.debugger.attach(target, '1.3')
-  try {
-    const r = await chrome.debugger.sendCommand(target, 'Page.captureScreenshot', { format: 'jpeg', quality: 70 })
-    return `data:image/jpeg;base64,${r.data}`
-  } finally {
-    await chrome.debugger.detach(target).catch(() => {})
-  }
+  return picture(tab.id)
 }
 
 /** The page picture: captureVisibleTab only while its window is in front (otherwise it can hang); a window behind uses the debugging protocol when the person allowed it. */

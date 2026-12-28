@@ -455,9 +455,11 @@ function pageClick(ref, x, y, opts) {
   for (const t of ['pointerup', 'mouseup']) fire(t)
   if (button === 2) fire('contextmenu')
   else {
-    el.click()
+    // an SVG icon (or any non-HTML element) has no click(): send the event itself
+    const press = () => (typeof el.click === 'function' ? el.click() : fire('click', { detail: 1 }))
+    press()
     if (o.double) {
-      el.click()
+      press()
       fire('dblclick', { detail: 2 })
     }
   }
@@ -605,7 +607,9 @@ function pageSet(ref, o) {
     }
     const ret = doc.execCommand(clear && !text ? 'delete' : 'insertText', false, text)
     const now = read()
-    ok = ret && (text === '' ? !clear || now === '' : now !== before || now === want)
+    // an editor such as Lexical or ProseMirror applies the input a moment later (the page does not show it yet when execCommand returns): taking that for
+    // "nothing happened" and adding the text by hand wrote it twice, so for a rich text box an accepted command is an accepted command
+    ok = ret && (text === '' ? !clear || now === '' : now !== before || now === want || editable)
   } catch {
     ok = false
   }
@@ -624,7 +628,9 @@ function pageSet(ref, o) {
   }
   const now = read(),
     shown = type === 'password' ? (now ? '••••' : '') : zodText(now, 200)
-  const out = { ref, typed: `${text.length} characters`, value: shown }
+  const out = { ref, typed: `${text.length} characters`, value: shown, verified: now === want }
+  if (editable && now !== want)
+    out.note = 'a rich text box updates a moment after it is typed into: read it again with browser_snapshot to be sure (verified: false until the page shows it)'
   if (!editable && now !== want)
     out.warning = `the field now holds "${shown.slice(0, 60)}", not exactly what was typed: the page formats or limits it`
   if (o.submit) {
@@ -760,7 +766,15 @@ async function pageWaitFor(cond, timeoutMs) {
     t0 = Date.now()
   const met = () => {
     const body = zodFullText(400000).toLowerCase()
-    if (c.text && !body.includes(String(c.text).toLowerCase())) return false
+    // text is matched in what the page shows and also in the names that are not visible text: aria-label, title, placeholder and alt
+    const named = () => {
+      const q = String(c.text).toLowerCase()
+      for (const el of document.querySelectorAll('[aria-label],[title],[placeholder],[alt]'))
+        for (const a of ['aria-label', 'title', 'placeholder', 'alt'])
+          if (String(el.getAttribute(a) || '').toLowerCase().includes(q)) return a
+      return ''
+    }
+    if (c.text && !body.includes(String(c.text).toLowerCase()) && !named()) return false
     if (c.textGone && body.includes(String(c.textGone).toLowerCase())) return false
     if (c.selector) {
       let el = null
@@ -793,11 +807,44 @@ async function pageWaitFor(cond, timeoutMs) {
   )
 }
 
+// Where an element is on screen, for a real mouse click: scrolled to the middle of the view, then the centre of its box in the top page's coordinates.
+function pageLocate(ref) {
+  const el = zodEl(ref)
+  el.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' })
+  const r = zodRect(el),
+    x = r.left + r.width / 2,
+    y = r.top + r.height / 2
+  let covered = false
+  if (el.ownerDocument === document) {
+    const top = document.elementFromPoint(x, y)
+    covered = !!top && top !== el && !el.contains(top) && !top.contains(el) && !(top.closest?.('label') && top.closest('label').control === el)
+  }
+  return {
+    x,
+    y,
+    covered,
+    inView: x >= 0 && y >= 0 && x <= innerWidth && y <= innerHeight,
+    tag: el.tagName.toLowerCase(),
+    type: el.type || '',
+    file: el.tagName === 'INPUT' && el.type === 'file',
+    label: zodLabel(el).slice(0, 60),
+  }
+}
+// Marks (or unmarks) an element with an attribute the debugger can find it by (a file input that is to receive files).
+function pageMark(ref, name, on) {
+  const el = zodEl(ref)
+  if (on) el.setAttribute(name, '1')
+  else el.removeAttribute(name)
+  return true
+}
+
 globalThis.__zod = {
-  v: 3, // 3: the keys moved to page-keys.js and a space, and typing with no ref, work
+  v: 5, // 5: a click on an SVG element works; 4: locate and mark (real clicks and file uploads); 3: the keys moved to page-keys.js and a space, and typing with no ref, work
   snapshot: pageSnapshot,
   find: pageFind,
   click: pageClick,
+  locate: pageLocate,
+  mark: pageMark,
   hover: pageHover,
   set: pageSet,
   type: pageType,
