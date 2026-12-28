@@ -781,7 +781,7 @@ async function handle(cmd, a, s) {
   if (cmd === 'find') return inPage(tab.id, 'find', [String(a.query || ''), a.limit || 20])
   if (cmd === 'waitfor') {
     // only a number of seconds given: a plain wait
-    if (!a.text && !a.textGone && !a.selector && !a.url) {
+    if (!a.text && !a.textGone && !a.selector && !a.url && !a.networkIdle) {
       await sleep(Math.max(0.2, Math.min(20, Number(a.seconds) || 1)) * 1000)
       return { waited: Number(a.seconds) || 1, after: await look(tab.id, tab.url) }
     }
@@ -791,7 +791,7 @@ async function handle(cmd, a, s) {
       const left = until - Date.now()
       try {
         return await inPage(tab.id, 'waitfor', [
-          { text: a.text, textGone: a.textGone, selector: a.selector, url: a.url },
+          { text: a.text, textGone: a.textGone, selector: a.selector, url: a.url, networkIdle: a.networkIdle },
           Math.max(300, left),
         ])
       } catch (e) {

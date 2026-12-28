@@ -764,6 +764,8 @@ async function pageWaitFor(cond, timeoutMs) {
   const c = cond || {},
     limit = Math.min(20000, Math.max(300, Number(timeoutMs) || 10000)),
     t0 = Date.now()
+  let idleCount = -1,
+    idleSince = Date.now()
   const met = () => {
     const body = zodFullText(400000).toLowerCase()
     // text is matched in what the page shows and also in the names that are not visible text: aria-label, title, placeholder and alt
@@ -786,10 +788,20 @@ async function pageWaitFor(cond, timeoutMs) {
       if (!el) return false
     }
     if (c.url && !location.href.includes(c.url)) return false
-    return !!(c.text || c.textGone || c.selector || c.url)
+    // networkIdle: the page is loaded and has requested nothing new for 600 ms (counted from the resource timeline: fetch, XHR, images, scripts)
+    if (c.networkIdle) {
+      const n = performance.getEntriesByType('resource').length
+      if (document.readyState !== 'complete' || n !== idleCount) {
+        idleCount = n
+        idleSince = Date.now()
+        return false
+      }
+      if (Date.now() - idleSince < 600) return false
+    }
+    return !!(c.text || c.textGone || c.selector || c.url || c.networkIdle)
   }
-  if (!(c.text || c.textGone || c.selector || c.url))
-    throw new Error('say what to wait for: text, textGone, selector or url')
+  if (!(c.text || c.textGone || c.selector || c.url || c.networkIdle))
+    throw new Error('say what to wait for: text, textGone, selector, url or networkIdle')
   while (Date.now() - t0 < limit) {
     if (met()) return { met: true, waitedMs: Date.now() - t0 }
     await new Promise((r) => setTimeout(r, 150))
