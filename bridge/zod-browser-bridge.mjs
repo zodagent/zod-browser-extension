@@ -46,7 +46,7 @@ const json = (body, status = 200) =>
   })
 
 function start(port) {
-  Bun.serve({
+  return Bun.serve({
     hostname: '127.0.0.1',
     port,
     fetch(req, srv) {
@@ -107,19 +107,80 @@ function start(port) {
     },
   })
 }
-for (let p = FIRST; ; p++) {
-  try {
-    start(p)
-    PORT = p
-    log(`listening on 127.0.0.1:${PORT}`)
-    break
-  } catch (e) {
-    if (process.env.ZOD_BRIDGE_PORT || p >= FIRST + 9) {
-      log(`cannot listen on 127.0.0.1:${p} (${e.message})`)
-      process.exit(1)
+// ── the port: taken when free, given back when idle ─────────────────────────────────────────────────────────────────────────────────────
+// A bridge used to take a port for as long as its agent session lived, and exit when none was free, so after ten sessions (some of them days old and long
+// idle) every new session's bridge died at start ("Connection closed"). Now it never dies for want of a port: it answers its MCP client, takes a port as
+// soon as one is free, gives it back after IDLE_MS without a tool call, and takes a free one again on the next call. The extension looks for new hosts every
+// 5 seconds, so it rejoins a bridge that has just taken a port within about that long.
+const COUNT = Number(process.env.ZOD_BRIDGE_COUNT || (process.env.ZOD_BRIDGE_PORT ? 1 : 10))
+const IDLE_MS = Number(process.env.ZOD_BRIDGE_IDLE_MS || 15 * 60 * 1000)
+const JOIN_MS = Number(process.env.ZOD_BRIDGE_JOIN_MS ?? 12000) // how long a call waits for Chrome to join a port taken just now
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
+let server = null
+let lastUse = Date.now()
+let acquiredAt = 0
+let noPortLogged = false
+
+/** True when this bridge is listening (it already was, or a port was free just now). */
+function listen() {
+  if (server) return true
+  for (let p = FIRST; p < FIRST + COUNT; p++) {
+    try {
+      server = start(p)
+    } catch {
+      continue
     }
+    PORT = p
+    acquiredAt = Date.now()
+    noPortLogged = false
+    log(`listening on 127.0.0.1:${PORT}`)
+    return true
   }
+  if (!noPortLogged)
+    log(`no free port in ${FIRST}-${FIRST + COUNT - 1}: other bridges hold them; will try again when asked`)
+  noPortLogged = true
+  return false
 }
+
+/** Give the port back: the extension's sockets close, a call waiting for the browser fails now, and the port is free for another session. */
+function release(why) {
+  if (!server) return
+  server.stop(true)
+  server = null
+  PORT = 0
+  for (const c of clients) {
+    try {
+      c.ws.close()
+    } catch {}
+  }
+  clients.clear()
+  client = null
+  for (const [id, w] of waiting) {
+    clearTimeout(w.timer)
+    w.reject(new Error('the bridge gave its port back'))
+    waiting.delete(id)
+  }
+  log(`gave the port back (${why})`)
+}
+
+/** Before a tool runs: be listening, and if the port is new, give the extension a moment to join. Returns a problem to tell the agent, or null. */
+async function ensure() {
+  lastUse = Date.now()
+  if (!listen())
+    return `Every bridge port (${FIRST}-${FIRST + COUNT - 1}) is held by another agent session, and none has let go yet (a bridge gives its port back after ${Math.round(IDLE_MS / 60000)} minutes without a tool call). Close a session you are not using, or try again shortly.`
+  for (let i = 0; i < JOIN_MS / 500 && !client?.hello && Date.now() - acquiredAt < JOIN_MS + 8000; i++) await sleep(500)
+  return null
+}
+
+listen()
+// housekeeping: let go of an unused port; look again for a free one while none is held
+setInterval(
+  () => {
+    if (server && Date.now() - lastUse > IDLE_MS && !waiting.size) release('idle')
+    else if (!server && Date.now() - lastUse < IDLE_MS) listen()
+  },
+  Math.max(200, Math.min(30000, IDLE_MS / 3)),
+)
 
 const NOT_CONNECTED =
   'Chrome is not connected. Install the Zod Browser extension (chrome://extensions > Developer mode > Load unpacked > the extension/chrome folder), keep Chrome open, and it pairs with this bridge by itself within a few seconds.'
@@ -310,13 +371,15 @@ async function callTool(name, args = {}) {
   const t = BY_NAME.get(name)
   if (!t) return textOut({ error: `no tool ${name}` }, true)
   const [, cmd, , , ms] = t
+  const problem = await ensure()
   if (!cmd)
     return textOut({
       connected: !!client?.hello,
       chrome: client?.hello || null,
-      port: PORT,
-      hint: client?.hello ? '' : NOT_CONNECTED,
+      port: server ? PORT : null,
+      hint: problem || (client?.hello ? '' : NOT_CONNECTED),
     })
+  if (problem) return textOut({ error: problem }, true)
   try {
     const r = await relay(cmd, args, ms)
     if (cmd === 'screenshot' && r?.data)
@@ -372,3 +435,5 @@ process.stdin.on('data', (chunk) => {
   }
 })
 process.stdin.on('end', () => process.exit(0)) // the MCP client closed: stop, and free the port
+process.stdin.on('close', () => process.exit(0))
+for (const sig of ['SIGTERM', 'SIGHUP', 'SIGINT']) process.on(sig, () => process.exit(0)) // stopped from outside: stop cleanly, the port goes with the process

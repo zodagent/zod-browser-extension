@@ -31,7 +31,7 @@ The agent then has `browser_tabs`, `browser_open`, `browser_navigate`, `browser_
 
 - `browser_press` with `" "` or `Space` (and `Shift+ `, `+`, `Control++`) now presses the space bar; before, a bare space was trimmed away, so a sentence typed key by key became one word.
 - `browser_type` with no `ref` types into whatever has the keyboard focus: a field takes it as usual, and a page drawn on a canvas (no field) gets the keys one by one (keydown, keypress, keyup). Without a ref it adds at the cursor; click the box first. `clear` left out now replaces, as the description always said.
-- `browser_screenshot`: the page is photographed with `captureVisibleTab` only while its window is in front. For a window behind others, switch on **Pictures when Chrome is behind** in the popup (the optional `debugger` permission): the picture then comes from the debugging protocol (Chrome shows a "debugging" bar for a moment). Without it the answer says plainly what to do, after one short try instead of three long ones.
+- `browser_screenshot`: the page is photographed with `captureVisibleTab` only while its window is in front. For a window behind others, switch on **Pictures when Chrome is behind** in the popup (it uses the `debugger` permission, which the manifest holds: Chrome cannot make it optional, so the switch is a stored setting): the picture then comes from the debugging protocol (Chrome shows a "debugging" bar for a moment). Without it the answer says plainly what to do, after one short try instead of three long ones.
 
 ## Version 1.15: connect other agents with one click, and no more refused-token noise
 
