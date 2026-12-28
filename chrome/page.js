@@ -765,6 +765,7 @@ async function pageWaitFor(cond, timeoutMs) {
     limit = Math.min(20000, Math.max(300, Number(timeoutMs) || 10000)),
     t0 = Date.now()
   let idleCount = -1,
+    idleText = '',
     idleSince = Date.now()
   const met = () => {
     const body = zodFullText(400000).toLowerCase()
@@ -789,19 +790,24 @@ async function pageWaitFor(cond, timeoutMs) {
     }
     if (c.url && !location.href.includes(c.url)) return false
     // networkIdle: the page is loaded and has requested nothing new for 600 ms (counted from the resource timeline: fetch, XHR, images, scripts)
-    if (c.networkIdle) {
+    // settle: the same, and the page's text has not changed for quietMs; both also wait for the timers (up to 5 s) and requests that the page script
+    // counter (installed by the extension in the tabs the agent works in) says are still pending
+    if (c.networkIdle || c.settle) {
       const n = performance.getEntriesByType('resource').length
-      if (document.readyState !== 'complete' || n !== idleCount) {
+      const pending = Number(document.documentElement.getAttribute('data-zod-pending') || 0)
+      const hash = c.settle ? zodFullText(20000) : ''
+      if (document.readyState !== 'complete' || n !== idleCount || pending > 0 || hash !== idleText) {
         idleCount = n
+        idleText = hash
         idleSince = Date.now()
         return false
       }
-      if (Date.now() - idleSince < 600) return false
+      if (Date.now() - idleSince < (c.settle ? Math.max(200, Number(c.quietMs) || 700) : 600)) return false
     }
-    return !!(c.text || c.textGone || c.selector || c.url || c.networkIdle)
+    return !!(c.text || c.textGone || c.selector || c.url || c.networkIdle || c.settle)
   }
-  if (!(c.text || c.textGone || c.selector || c.url || c.networkIdle))
-    throw new Error('say what to wait for: text, textGone, selector, url or networkIdle')
+  if (!(c.text || c.textGone || c.selector || c.url || c.networkIdle || c.settle))
+    throw new Error('say what to wait for: text, textGone, selector, url, networkIdle or settle')
   while (Date.now() - t0 < limit) {
     if (met()) return { met: true, waitedMs: Date.now() - t0 }
     await new Promise((r) => setTimeout(r, 150))

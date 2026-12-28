@@ -699,6 +699,92 @@ async function uploadFromType(tabId, a) {
   })
   return { uploaded: files, ...r, note: 'the page may need a moment to show the file' }
 }
+// ── pending work in a page the agent works in ───────────────────────────────────────────────────────────────────────────
+// browser_settle and networkIdle must not call a page quiet while it has a timer about to fire or a request in flight. A page cannot be asked for its
+// timers, so a small counter is put into the tabs the agent works in (and only those): it wraps setTimeout (up to 5 s), fetch and XMLHttpRequest and keeps
+// the number of unfinished ones in the attribute data-zod-pending of <html>, which the page script reads. It sees what starts after it is installed:
+// it is put in before every command, and as soon as a page the agent touched starts loading.
+function installTracker() {
+  if (window.__zodTrack) return
+  const st = { t: 0, f: 0 },
+    timers = new Set()
+  window.__zodTrack = st
+  const up = () => {
+    try {
+      document.documentElement.setAttribute('data-zod-pending', String(st.t + st.f))
+    } catch {
+      /* no <html> yet */
+    }
+  }
+  const nativeSet = window.setTimeout,
+    nativeClear = window.clearTimeout
+  window.setTimeout = function (fn, ms, ...rest) {
+    if (typeof fn !== 'function' || (Number(ms) || 0) > 5000) return nativeSet.call(this, fn, ms, ...rest)
+    st.t++
+    up()
+    const id = nativeSet.call(
+      this,
+      function (...args) {
+        if (timers.delete(id)) st.t--
+        up()
+        return fn.apply(this, args)
+      },
+      ms,
+      ...rest,
+    )
+    timers.add(id)
+    return id
+  }
+  window.clearTimeout = function (id) {
+    if (timers.delete(id)) {
+      st.t--
+      up()
+    }
+    return nativeClear.call(this, id)
+  }
+  const nativeFetch = window.fetch
+  if (nativeFetch)
+    window.fetch = function (...args) {
+      st.f++
+      up()
+      const done = () => {
+        st.f--
+        up()
+      }
+      const p = nativeFetch.apply(this, args)
+      p.then(done, done)
+      return p
+    }
+  const nativeSend = XMLHttpRequest.prototype.send
+  XMLHttpRequest.prototype.send = function (...args) {
+    st.f++
+    up()
+    let over = false
+    const done = () => {
+      if (!over) {
+        over = true
+        st.f--
+        up()
+      }
+    }
+    this.addEventListener('loadend', done)
+    return nativeSend.apply(this, args)
+  }
+  up()
+}
+const trackedTabs = new Set()
+async function trackTab(tabId) {
+  trackedTabs.add(tabId)
+  try {
+    await chrome.scripting.executeScript({ target: { tabId }, world: 'MAIN', injectImmediately: true, func: installTracker })
+  } catch {
+    /* a browser page, or a tab that is gone */
+  }
+}
+chrome.tabs.onUpdated.addListener((tabId, info) => {
+  if (info.status === 'loading' && trackedTabs.has(tabId)) trackTab(tabId)
+})
+
 async function handle(cmd, a, s) {
   if (['tabop', 'windows', 'groups', 'bookmarks', 'history', 'downloads', 'recent'].includes(cmd))
     return chromeOp(cmd, a)
@@ -717,6 +803,7 @@ async function handle(cmd, a, s) {
   if (cmd === 'open') {
     const t = await openTab(s, fullUrl(a.url), a.foreground === true)
     s.tab = t.id
+    trackTab(t.id)
     await settle(t.id)
     return { tabId: t.id, url: (await chrome.tabs.get(t.id)).url, after: await look(t.id, '') }
   }
@@ -727,6 +814,7 @@ async function handle(cmd, a, s) {
   }
   const tab = await tabOf(a, s)
   s.tab = tab.id
+  trackTab(tab.id) // not awaited: the counter goes into the page while the command starts
   if (cmd === 'navigate') {
     if (a.action === 'back' || a.action === 'forward') await goHistory(tab.id, a.action === 'back' ? -1 : 1)
     else {
@@ -781,7 +869,7 @@ async function handle(cmd, a, s) {
   if (cmd === 'find') return inPage(tab.id, 'find', [String(a.query || ''), a.limit || 20])
   if (cmd === 'waitfor') {
     // only a number of seconds given: a plain wait
-    if (!a.text && !a.textGone && !a.selector && !a.url && !a.networkIdle) {
+    if (!a.text && !a.textGone && !a.selector && !a.url && !a.networkIdle && !a.settle) {
       await sleep(Math.max(0.2, Math.min(20, Number(a.seconds) || 1)) * 1000)
       return { waited: Number(a.seconds) || 1, after: await look(tab.id, tab.url) }
     }
@@ -791,7 +879,7 @@ async function handle(cmd, a, s) {
       const left = until - Date.now()
       try {
         return await inPage(tab.id, 'waitfor', [
-          { text: a.text, textGone: a.textGone, selector: a.selector, url: a.url, networkIdle: a.networkIdle },
+          { text: a.text, textGone: a.textGone, selector: a.selector, url: a.url, networkIdle: a.networkIdle, settle: a.settle, quietMs: a.quietMs },
           Math.max(300, left),
         ])
       } catch (e) {
