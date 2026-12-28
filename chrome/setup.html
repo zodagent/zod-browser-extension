@@ -1,0 +1,51 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Set up Zod Browser</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+  :root { color-scheme: dark; --bg: #1c1c1c; --card: #262626; --line: #363636; --fg: #ececec; --mut: #9a9a9a; --pri: #3b82f6; --ok: #22c55e; --bad: #ef4444 }
+  @media (prefers-color-scheme: light) { :root { color-scheme: light; --bg: #fafafa; --card: #f0f0f0; --line: #dcdcdc; --fg: #1a1a1a; --mut: #6b6b6b; --pri: #1d63e0 } }
+  * { box-sizing: border-box } body { margin: 0; padding: 40px 20px; background: var(--bg); color: var(--fg); font: 15px/1.55 system-ui, -apple-system, 'Segoe UI', sans-serif }
+  main { max-width: 620px; margin: 0 auto } h1 { margin: 0 0 4px; font-size: 22px } .lead { margin: 0 0 24px; color: var(--mut) } [hidden] { display: none !important }
+  .step { border: 1px solid var(--line); border-radius: 14px; background: var(--card); padding: 16px 18px; margin-bottom: 14px } .step h2 { margin: 0 0 6px; font-size: 15px; display: flex; align-items: center; gap: 10px }
+  .n { width: 22px; height: 22px; border-radius: 50%; background: var(--line); display: grid; place-items: center; font-size: 12px; flex: none } .step.done .n { background: var(--ok); color: #fff } .step p { margin: 0 0 10px; color: var(--mut); font-size: 13.5px }
+  pre { margin: 0 0 10px; padding: 10px 12px; border-radius: 10px; background: var(--bg); border: 1px solid var(--line); font: 12.5px/1.5 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; white-space: pre-wrap; word-break: break-all; user-select: all }
+  .row { display: flex; gap: 8px; flex-wrap: wrap } button, a.btn { font: inherit; font-size: 13.5px; color: var(--bg); background: var(--fg); border: 0; border-radius: 9px; padding: 8px 14px; cursor: pointer; text-decoration: none; font-weight: 600 } a.btn.alt, button.alt { background: transparent; color: var(--fg); border: 1px solid var(--line) }
+  .status { display: flex; align-items: center; gap: 8px; margin-top: 4px; font-size: 13.5px; color: var(--mut) } .dot { width: 10px; height: 10px; border-radius: 50%; background: var(--bad) } .on .dot { background: var(--ok) } .on { color: var(--fg) }
+  small { color: var(--mut) }
+</style>
+<main>
+  <h1>Zod Browser is installed</h1>
+  <p class="lead">One more piece lets agents (Claude Code, Cursor, the Zod web app) use this Chrome: the Zod daemon, a small program on this computer. This page notices it by itself.</p>
+
+  <section class="step" id="s1">
+    <h2><span class="n">1</span>Install the Zod daemon</h2>
+    <p>Paste this line in a terminal. It downloads the daemon for this computer, checks it, starts it now and at every login.</p>
+    <pre id="install"></pre>
+    <div class="row"><button id="copyInstall">Copy the line</button><a class="btn alt" id="dl" target="_blank" rel="noopener">Download page instead</a></div>
+    <p style="margin:10px 0 0"><small>Installed already? Run <code>zod-daemon start</code>.</small></p>
+    <div class="status" id="status"><i class="dot"></i><span id="statusTxt">Waiting for the daemon…</span></div>
+  </section>
+
+  <section class="step" id="s2">
+    <h2><span class="n">2</span>Connect an agent</h2>
+    <p>Claude Code, once (any terminal):</p>
+    <pre id="cc"></pre>
+    <div class="row"><button id="copyCc">Copy</button><button class="alt" id="copyAny">Copy setup for any other agent</button></div>
+    <p style="margin:10px 0 0"><small>Then start a new session of the agent. Cursor, Claude Desktop and other MCP clients: add a stdio server with command <code>zod-daemon</code> and argument <code>mcp</code>.</small></p>
+  </section>
+
+  <section class="step" id="s3">
+    <h2><span class="n">3</span>Use Zod itself <small>(optional)</small></h2>
+    <p>Open the Zod web app already paired with the daemon: run <code>zod-daemon open</code>, or open it and pair with the code from <code>zod-daemon pair</code>.</p>
+    <div class="row"><a class="btn alt" id="webapp" target="_blank" rel="noopener">Open the Zod web app</a></div>
+  </section>
+  <section class="step" id="s4">
+    <h2><span class="n">4</span>Stay up to date <small>(optional, recommended)</small></h2>
+    <p>The daemon checks GitHub for new versions of this extension and installs them in the background; the extension then reloads itself. That works when Chrome loads the extension from the daemon's own folder. Once the daemon runs:</p>
+    <pre>zod-daemon extension install</pre>
+    <div class="row"><button id="copyUpd">Copy</button></div>
+    <p style="margin:10px 0 0"><small>It downloads the extension and opens Chrome's extensions page. Remove this copy there, press <b>Load unpacked</b> and choose the folder it shows.</small></p>
+  </section>
+</main>
+<script type="module" src="setup.js"></script>

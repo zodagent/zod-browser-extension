@@ -3,11 +3,30 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <link rel="stylesheet" href="sidepanel.css">
 <!-- The side panel is the Zod app itself (the page the desktop app also serves to this computer's browser), not a second copy of its interface -->
-<iframe id="app" title="Zod" allow="clipboard-read; clipboard-write; microphone" hidden></iframe>
+<!-- a slim strip above the chat: which daemon it is connected to, and a way to pair again -->
+<div id="bar" class="bar" hidden><i class="dot"></i><span id="barTxt"></span><button id="rePair" class="linkbtn">Pair again</button></div>
+<iframe id="app" title="Zod" allow="clipboard-read; clipboard-write; microphone; local-network-access; local-network; loopback-network" hidden></iframe>
+
+<!-- the Zod web app has to be paired with the daemon once, in this panel (a web page's storage in an extension panel is its own) -->
+<div id="pair" class="down" hidden>
+  <img class="zlogo" src="icons/icon128.png" alt="">
+  <h2>Connect the chat to your daemon</h2>
+  <p id="pairNote" class="small" hidden>This daemon is older than the extension and cannot pair the chat by itself. Update it with <code>zod-daemon update</code> and this step disappears.</p>
+  <p>Until then, once: in a terminal run this, then paste the code (or the whole link) it prints:</p>
+  <code class="cmd">zod-daemon pair</code>
+  <button id="copyPair" class="btn alt">Copy the command</button>
+  <form id="pairForm" class="pairform"><input id="pairCode" placeholder="Code or link" autocomplete="off" spellcheck="false" aria-label="Pairing code or link"><button class="btn" type="submit">Connect</button></form>
+  <p id="pairMsg" class="small"></p>
+  <button id="skipPair" class="linkbtn">Already paired? Just open the chat</button>
+</div>
+
 <div id="down" class="down">
   <img class="zlogo" src="icons/icon128.png" alt="">
-  <p id="downMsg">Looking for Zod…</p>
-  <button id="retry" class="btn" hidden>Try again</button>
-  <a id="install" class="link" target="_blank" rel="noopener" hidden>Get the Zod desktop app</a>
+  <h2 id="downTitle">Looking for Zod…</h2>
+  <p id="downMsg"></p>
+  <code id="cmd" class="cmd" hidden></code>
+  <button id="copyCmd" class="btn" hidden>Copy the line</button>
+  <a id="install" class="link" target="_blank" rel="noopener" hidden>Download page</a>
+  <button id="retry" class="btn alt" hidden>Check again</button>
 </div>
 <script type="module" src="sidepanel.js"></script>

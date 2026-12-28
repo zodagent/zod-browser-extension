@@ -2,7 +2,7 @@
 
 **Made for Google Chrome only** (116 or newer; Chromium-based browsers that run Chrome extensions may work but are not supported). It uses Chrome's own features: the side panel, tab groups, bookmarks, history, downloads and recently-closed sessions.
 
-A chat with Zod beside any page, and the agent's hands in your browser. It works with the Zod desktop app on this computer (it needs the app running) and talks only to it.
+A chat with Zod beside any page, and the agent's hands in your browser. It works through the **Zod daemon** on this computer (the MCP server and hub for agents; see the [top-level README](../README.md) for setup) or the older Zod desktop app, and talks only to them, on `127.0.0.1`.
 
 **What you get**
 
@@ -27,6 +27,23 @@ Use the switch in the popup to pause the agent's control at any time; the side p
 
 The agent then has `browser_tabs`, `browser_open`, `browser_navigate`, `browser_snapshot`, `browser_screenshot`, `browser_click`, `browser_type`, `browser_select`, `browser_press`, `browser_scroll`, `browser_wait`, `browser_find`, `browser_fill`, `browser_wait_for`, `browser_hover`, `browser_eval`, `browser_activate` and `browser_close_tab`.
 
+## Version 1.18: the daemon is the host; the extension offers to install it
+
+The extension has one job (hands inside Chrome); reaching it is the daemon's job, and the chat is the web app's.
+
+- **No more bridge in the extension.** `bridge/zod-browser-bridge.mjs` (a Bun script an agent had to be pointed at) is gone. The Zod daemon is the MCP server: `claude mcp add --scope user zod-browser -- zod-daemon mcp`. The wire protocol is written down in [PROTOCOL.md](../PROTOCOL.md), so other hosts are still possible.
+- **Install the daemon from the extension.** With no daemon or app running, the popup and the side panel show the one-line install command for this computer (Linux, macOS or Windows), with Copy and a download link, and the first time the extension is installed it opens a setup page. They connect by themselves within seconds of the daemon starting; nothing to press.
+- **Agent setup text rewritten** (popup: *Setup for any agent*; *Add to Claude Code* copies the one command).
+- **The side panel is the Zod web app, paired with the daemon, with nothing to type.** With a daemon (no desktop app), the panel shows the web app (`?panel=1`) and asks the daemon for a one-time pairing code by itself (`POST /api/browser/pair-code`, which the daemon gives only to the extension it is connected to; daemon 0.8.2 or newer). A daemon that is too old gets the old two-step instead (`zod-daemon pair`, paste the code), with a note to update it. Chrome asks once to allow local network access for the web app: allow it. Chats in the panel live in the panel's own browser storage, so they are not the ones of a web-app tab.
+- **A new popup.** One status line says whether it works; under it only what applies: not connected → the one install step; connected → the master switch (*Agents can use this Chrome*), *Connect an agent* (*Add to Claude Code*, *Other agents*), *Chat with Zod* (side panel, web app); everything else folds into *Settings* (screenshots of background windows, the Zod tab on pages, sharing the page with the side-panel chat, the profile name, updates, connection). Paused is its own clear state.
+- **Updates are visible.** The daemon keeps a copy of this extension current from GitHub releases and tells the extension which version it has; Settings says how the two compare, and a banner with *Reload the extension now* appears when a newer one is waiting. Automatic updating works when Chrome loads the extension from the daemon's folder (`zod-daemon extension install`).
+- **Sharing the page with the side-panel chat is a switch** (on, as before): the title, address, selection and text of the page you are on go to the chat in the panel only, and nowhere else until you send a message.
+- The popup names the host: "Zod daemon" or "Zod app".
+- **`browser_navigate` back and forward now work for agents.** `chrome.tabs.goBack` refuses pages that never had a real click or keypress (every page an agent drives), with "Cannot find a next page in history"; the page's own `history.back()` is now the fallback, and with no earlier page the answer says so.
+- **`browser_navigate` waits for the new page.** It used to return while the old page still showed as loaded, so `after` could be empty or a half-loaded title; it now waits for the load to start and end.
+- **Local addresses.** `localhost:3000` was treated as a scheme and failed; `localhost`, `127.0.0.1`, `[::1]` and `*.localhost` now open as `http`, other bare addresses as `https`.
+- **A tab opened by a link** (`target=_blank`) is now the agent's own: marked `yours` in `browser_tabs`, and its window is given back with the agent's other pages after 20 idle minutes.
+
 ## Version 1.17: a space, typing into a canvas page, and pictures when Chrome is behind
 
 - `browser_press` with `" "` or `Space` (and `Shift+ `, `+`, `Control++`) now presses the space bar; before, a bare space was trimmed away, so a sentence typed key by key became one word.
@@ -34,6 +51,8 @@ The agent then has `browser_tabs`, `browser_open`, `browser_navigate`, `browser_
 - `browser_screenshot`: the page is photographed with `captureVisibleTab` only while its window is in front. For a window behind others, switch on **Pictures when Chrome is behind** in the popup (it uses the `debugger` permission, which the manifest holds: Chrome cannot make it optional, so the switch is a stored setting): the picture then comes from the debugging protocol (Chrome shows a "debugging" bar for a moment). Without it the answer says plainly what to do, after one short try instead of three long ones.
 
 ## Version 1.15: connect other agents with one click, and no more refused-token noise
+
+*(The bridge described here was replaced by the Zod daemon in 1.18.)*
 
 - **Copy setup for another agent** (a button in the popup): copies a ready text for Claude Code, Cursor, Claude Desktop or any MCP client: how to connect through the bridge (the bridge file now travels in this extension's folder, `bridge/zod-browser-bridge.mjs`), how to check it works, and how to work in the browser (own window, snapshot before acting, ask before sending or paying).
 - A host that does not take the extension's token is no longer retried with a new socket every 5 seconds (each try was an error in the extension's log). The extension asks the host for its token twice, checks that the host takes it before opening a socket, and leaves a refusing host alone for 30 seconds; a changed address or token is tried at once.
@@ -58,6 +77,8 @@ An agent no longer takes over the tab you are looking at, and several agents can
 Limits: the agent's window is a normal window, so the operating system may cover it, and a window that is minimized or fully covered can be drawn late or not at all (a picture of it can then fail); keep it visible or bring it up with `browser_activate`.
 
 ## Version 1.12: with Zod, without Zod, or both at once
+
+*(Where this says bridge, read: the Zod daemon, since 1.18; it takes ports 8780-8789.)*
 
 The extension now connects to **every** host it finds on this computer, all at the same time, and the popup lists them ("Connected to 3 hosts"):
 

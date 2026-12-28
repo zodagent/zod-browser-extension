@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
   "name": "Zod Browser",
-  "version": "1.17.1",
-  "description": "Zod in Chrome: a chat side panel and a small tab on each website, and the agent's hands in your browser (pages, tabs, windows, groups, bookmarks, history, downloads), logged in as you. It works with the Zod desktop app on this computer.",
+  "version": "1.18.0",
+  "description": "The agent's hands in your own Chrome (pages, tabs, windows, groups, bookmarks, history, downloads), logged in as you, plus a chat side panel. It works through the Zod daemon on this computer: install it from the popup and any MCP agent can use this browser.",
   "permissions": [
     "activeTab",
     "alarms",

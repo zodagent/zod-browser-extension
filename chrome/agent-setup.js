@@ -1,39 +1,44 @@
 // The text the popup's "Copy setup for another agent" button puts on the clipboard: what another AI agent (Claude Code, Cursor, Claude Desktop, any
-// MCP client) needs to connect to this browser through the extension, and how to work in it well. Plain text, no page, no chrome.* calls.
+// MCP client) needs to use this browser, and how to work in it well. Plain text, no page, no chrome.* calls. The agent reaches this extension through
+// the Zod daemon (daemon.js), which is the MCP server: the extension itself serves nothing.
+import { commands } from './daemon.js'
 
-/** @param {{ version?: string }} [o] */
-export function setupText({ version = '' } = {}) {
+/** @param {{ version?: string, os?: string }} [o] */
+export function setupText({ version = '', os } = {}) {
+  const c = commands(os)
   return `# Zod Browser: let an AI agent use this Chrome
 
-The Zod Browser extension${version ? ` (version ${version})` : ''} lets an agent read and act in the person's real Chrome, logged in as them. An agent connects through a small MCP server, the bridge, that runs next to the agent. Nothing leaves this computer: the bridge listens on 127.0.0.1 only, and only this extension can pair with it. No account, token or key is needed.
+The Zod Browser extension${version ? ` (version ${version})` : ''} lets an agent read and act in the person's real Chrome, logged in as them. An agent reaches it through the Zod daemon, a small program on this computer that is the MCP server (and also gives files, a terminal and web search). Nothing leaves this computer: the daemon listens on 127.0.0.1 only, and only this extension can pair with it. No account, token or key is needed.
 
 ## Connect (about a minute)
 
-You need: Chrome with this extension loaded, Bun (https://bun.sh), and the extension's switch "Let Zod use Chrome" on (it is on by default).
+1. The daemon. Check with: zod-daemon status   (not found? install it, it also starts it and keeps it running at login)
 
-Claude Code, once:
+       ${c.install}
 
-    bun <BRIDGE> --install
+   Installed but stopped:  ${c.start}
 
-Then start a new Claude Code session. Claude Code runs the bridge itself, and this extension joins it within seconds (its popup then says "Connected to 1 host").
+2. Tell the agent's MCP client about it, once.
 
-Any other MCP client (Cursor, Claude Desktop, ...): add a stdio MCP server:
+   Claude Code:
 
-    { "mcpServers": { "zod-browser": { "command": "bun", "args": ["<BRIDGE>"] } } }
+       ${c.claudeCode}
 
-<BRIDGE> is the full path of the file zod-browser-bridge.mjs:
-- in an installed Zod: the bridge/ folder inside this extension's folder (chrome://extensions > Zod Browser > Details shows where that is);
-- in the Zod source code: extension/bridge/zod-browser-bridge.mjs.
+   Any other MCP client (Cursor, Claude Desktop, ...): add a stdio MCP server. If the client does not find "zod-daemon" on its PATH, use the full path that \`${c.where}\` prints.
+
+${c.mcpJson}
+
+3. Start a new session of the agent. This extension joins the daemon by itself (its popup says "Connected").
 
 ## Check that it works
 
-Call browser_status: it says whether the extension is connected. If it is not: Chrome must be open, the popup of this extension must list a host and have its switch on, and ports 8780-8789 must be free. Reload the extension in chrome://extensions if it was just updated.
+Call browser_status: it says whether Chrome is connected. If it is not: Chrome must be open, the extension's popup must show the daemon and have its switch "Let Zod use Chrome" on, and \`zod-daemon status\` must say the daemon runs. Reload the extension in chrome://extensions if it was just updated.
 
 ## How to work in the browser
 
 - You have a browser window of your own, opened without taking the focus, and your own current tab. Other agents have theirs, so several agents work at the same time. Open a page with browser_open { url }: it returns the tab id and what the page looks like. The person's own tabs and focus are never touched. browser_open { foreground: true } opens it in the person's window, only when they want to watch.
 - Look before you act: browser_snapshot lists the page's text and its numbered elements (refs). Then use browser_click { ref }, browser_fill, browser_type, browser_press, browser_select and browser_scroll. An action answers with what the page looks like afterwards. Use browser_wait_for for content that arrives late, and browser_screenshot to see the page.
-- browser_tabs lists the tabs; the ones with yours: true are yours. browser_navigate goes to an address, back, forward or reload in a tab.
+- browser_tabs lists the tabs; the ones with yours: true are yours. browser_navigate goes to an address, back, forward or reload in a tab. "localhost:3000" and other local addresses open as http, anything else bare opens as https.
 - You are signed in as the person. Ask them before anything that sends, pays, deletes or posts.
 - browser_activate and the windows tools bring things to the front: use them only when the person asks.
 `

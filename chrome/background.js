@@ -168,7 +168,7 @@ async function run(m, ws) {
 }
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
 // ── One session per agent ───────────────────────────────────────────────────────────────────────────────────────────────────────
-// Every agent that drives this browser (the Zod app, each Claude Code bridge, ...) is its own connection, and gets a session of its own: its
+// Every agent that drives this browser (the Zod app, each agent session the daemon serves, ...) is its own agent id, and gets a session of its own: its
 // current tab and its own browser window. The window is opened without taking the focus, and the agent's tabs live in it, so several agents work
 // in the same browser at once without taking each other's tabs, and without moving what the person is looking at.
 const live = new Set()
@@ -263,31 +263,60 @@ async function whileShown(tab, s, fn) {
     if (before && tab.windowId !== s.win) chrome.tabs.update(before.id, { active: true }).catch(() => {})
   }
 }
-// an address as typed by a model: "example.com/x" is a web address, not a relative path
+// an address as typed by a model: "example.com/x" is a web address, not a relative path, and "localhost:3000" is a host and a port, not a scheme.
+// A scheme is something://, or one of the few that have no slashes. A bare local address (localhost, 127.0.0.1, [::1], a *.localhost name) is plain
+// http, because a development server has no certificate; any other bare address is https.
+const NO_SLASH_SCHEMES = /^(about|data|blob|mailto|tel|javascript|view-source|chrome|chrome-extension|file):/i
+const LOCAL_HOST = /^(localhost|[^/:?#]*\.localhost|127(\.\d{1,3}){3}|\[::1\]|0\.0\.0\.0)(?=[:/?#]|$)/i
 const fullUrl = (u) => {
   const s = String(u || '').trim()
   if (!s) throw new Error('give a url')
-  return /^[a-z][a-z0-9+.-]*:/i.test(s) ? s : `https://${s}`
+  if (/^[a-z][a-z0-9+.-]*:\/\//i.test(s) || NO_SLASH_SCHEMES.test(s)) return s
+  return `${LOCAL_HOST.test(s) ? 'http' : 'https'}://${s.replace(/^\/\//, '')}`
 }
-const settle = (tabId, ms = 15000) =>
+/** Wait until a tab has finished loading. With `expectLoad` (a navigation was just asked for) the tab still shows the OLD page as "complete" for a moment,
+ *  so the wait is for a load that starts and then ends; when none starts (a link to the same page, a #fragment) it gives up waiting after a second and a half. */
+const settle = (tabId, ms = 15000, expectLoad = false) =>
   new Promise((resolve) => {
+    let started = !expectLoad
     const done = () => {
       chrome.tabs.onUpdated.removeListener(on)
       clearTimeout(t)
+      clearTimeout(grace)
       setTimeout(resolve, 300)
     }
     const on = (id, info) => {
-      if (id === tabId && info.status === 'complete') done()
+      if (id !== tabId) return
+      if (info.status === 'loading') started = true
+      else if (info.status === 'complete' && started) done()
     }
     const t = setTimeout(done, ms)
+    const grace = expectLoad ? setTimeout(() => !started && done(), 1500) : 0
     chrome.tabs.onUpdated.addListener(on)
-    chrome.tabs
-      .get(tabId)
-      .then((tab) => {
-        if (tab.status === 'complete') done()
-      })
-      .catch(done)
+    if (!expectLoad)
+      chrome.tabs
+        .get(tabId)
+        .then((tab) => {
+          if (tab.status === 'complete') done()
+        })
+        .catch(done)
   })
+/** Back or forward. chrome.tabs.goBack refuses ("Cannot find a next page in history") when the page never had a real click or keypress, which is every
+ *  page an agent drives: Chrome skips such entries. The page's own history.back() does not, so it is the fallback; and when the address does not change
+ *  there is no earlier (or later) page, and the agent is told so. */
+async function goHistory(tabId, dir) {
+  const before = (await chrome.tabs.get(tabId)).url
+  const loaded = settle(tabId, 8000, true)
+  try {
+    await (dir < 0 ? chrome.tabs.goBack(tabId) : chrome.tabs.goForward(tabId))
+  } catch {
+    // the page may leave before it answers; whether it moved is checked below by the address
+    await evalInPage(tabId, dir < 0 ? 'history.back()' : 'history.forward()').catch(() => {})
+  }
+  await loaded
+  if ((await chrome.tabs.get(tabId)).url === before)
+    throw new Error(`there is no ${dir < 0 ? 'earlier' : 'later'} page in this tab's history`)
+}
 const unreachable = (e) =>
   new Error(
     /cannot access|chrome:\/\/|Cannot access contents|extensions gallery|Frame with ID|No tab with id|cannot be scripted/i.test(
@@ -629,7 +658,7 @@ async function handle(cmd, a, s) {
       active: t.active,
       windowId: t.windowId,
       ...(t.id === s.tab ? { current: true } : {}),
-      ...(t.windowId === s.win ? { yours: true } : {}),
+      ...(t.windowId === s.win || s.tabs.has(t.id) ? { yours: true } : {}),
     }))
   }
   if (cmd === 'open') {
@@ -646,12 +675,15 @@ async function handle(cmd, a, s) {
   const tab = await tabOf(a, s)
   s.tab = tab.id
   if (cmd === 'navigate') {
-    if (a.action === 'back') await chrome.tabs.goBack(tab.id)
-    else if (a.action === 'forward') await chrome.tabs.goForward(tab.id)
-    else if (a.action === 'reload') await chrome.tabs.reload(tab.id)
-    else if (a.url) await chrome.tabs.update(tab.id, { url: fullUrl(a.url) })
-    else throw new Error('give a url or an action')
-    await settle(tab.id)
+    if (a.action === 'back' || a.action === 'forward') await goHistory(tab.id, a.action === 'back' ? -1 : 1)
+    else {
+      if (!a.action && !a.url) throw new Error('give a url or an action (back, forward, reload)')
+      if (a.action && a.action !== 'reload') throw new Error(`unknown action ${a.action} (back, forward, reload)`)
+      const loaded = settle(tab.id, 15000, true)
+      if (a.action === 'reload') await chrome.tabs.reload(tab.id)
+      else await chrome.tabs.update(tab.id, { url: fullUrl(a.url) })
+      await loaded
+    }
     const t = await chrome.tabs.get(tab.id)
     return { tabId: t.id, url: t.url, title: t.title, after: await look(t.id, '') }
   }
@@ -735,6 +767,7 @@ async function handle(cmd, a, s) {
       chrome.tabs.onCreated.removeListener(onNew)
     }
     if (opened) {
+      s.tabs.add(opened.id) // the agent's own page now: marked yours in browser_tabs, and its window still closes when the agent has been idle
       s.tab = opened.id
       lookAt = opened.id
       await settle(opened.id, 10000)
@@ -790,6 +823,14 @@ const onInstall = () => {
 }
 chrome.runtime.onInstalled.addListener(onInstall)
 chrome.runtime.onStartup.addListener(onInstall)
+// First install only: if no daemon (or app) is found within a few seconds, open the setup page once, so the person is not left with a red icon and no
+// idea why. It is not opened on updates or restarts, and not at all when a host is already there.
+chrome.runtime.onInstalled.addListener(async (d) => {
+  if (d.reason !== 'install') return
+  await sleep(6000)
+  await connect()
+  if (summary().count === 0) chrome.tabs.create({ url: chrome.runtime.getURL('setup.html') })
+})
 chrome.contextMenus.onClicked.addListener(async (info, tab) => {
   if (info.menuItemId === 'zod-panel' && tab && chrome.sidePanel) {
     chrome.sidePanel.open({ tabId: tab.id }).catch(() => {})

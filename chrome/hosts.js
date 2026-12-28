@@ -1,8 +1,8 @@
-// ── The hosts: every Zod app and agent bridge on this computer, connected at once ─────────────────────────────────────────────────────────
-// Each host answers /api/browser/hello on its own port (the Zod app 8790-8799, an agent bridge 8780-8789). The extension connects to all
+// ── The hosts: every Zod daemon and Zod app on this computer, connected at once ───────────────────────────────────────────────────────────
+// Each host answers /api/browser/hello on its own port (the Zod app 8790-8799, the Zod daemon 8780-8789). The extension connects to all
 // that answer, takes commands from any of them over its own WebSocket (ws://127.0.0.1:<port>/zod-browser?token=…), and answers on the same
 // socket. A host that goes away drops out; one that starts later is joined within seconds.
-import { findAll } from './shared.js'
+import { findAll, kindOf, newer } from './shared.js'
 
 export const links = new Map() // address -> { ws, kind, connected, since }
 export const state = { connected: false, error: '', last: '' }
@@ -20,6 +20,7 @@ export const summary = () => {
     kind: l.kind,
     connected: l.connected,
     since: l.since,
+    offered: l.offered || '', // the newest extension version this host carries (the daemon keeps its own copy current from GitHub)
   }))
   return { links: list, count: list.filter((l) => l.connected).length }
 }
@@ -68,12 +69,6 @@ const refused = new Map() // address -> when to try again: an app that did not t
 chrome.storage.onChanged.addListener(() => refused.clear()) // a new address or token pasted: try at once
 // The app keeps this extension's folder current on every update, but Chrome only reads the folder when the extension is loaded. When the app says it
 // carries a newer version than this one, reload once to pick it up (not again for the same version: a folder that is not current would loop).
-const newer = (a, b) => {
-  const x = String(a).split('.').map(Number),
-    y = String(b).split('.').map(Number)
-  for (let i = 0; i < 3; i++) if ((x[i] || 0) !== (y[i] || 0)) return (x[i] || 0) > (y[i] || 0)
-  return false
-}
 const reloadAsked = new Set()
 async function reloadIfOlder(offered) {
   if (!newer(offered, chrome.runtime.getManifest().version) || reloadAsked.has(offered)) return
@@ -133,7 +128,7 @@ async function linkNow(address, hello) {
     state.error = String(e.message || e)
     return
   }
-  const l = { ws, kind: hello?.app === 'zod-bridge' ? 'bridge' : 'zod', connected: false, since: 0 }
+  const l = { ws, kind: kindOf(hello), connected: false, since: 0 }
   links.set(address, l)
   ws.onopen = () => {
     l.connected = true
@@ -150,7 +145,10 @@ async function linkNow(address, hello) {
       return
     }
     if (m.cmd) void run(m, ws)
-    else if (m.type === 'welcome' && m.extension) void reloadIfOlder(m.extension)
+    else if (m.type === 'welcome' && m.extension) {
+      l.offered = String(m.extension)
+      void reloadIfOlder(m.extension)
+    }
   }
   const gone = () => {
     if (links.get(address) === l) links.delete(address)
