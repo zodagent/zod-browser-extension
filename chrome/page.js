@@ -488,6 +488,67 @@ function pageHover(ref) {
   return { hovered: ref, label: zodLabel(el).slice(0, 60) }
 }
 
+// A date, time, datetime-local, month or week field only takes one exact format (2026-01-15, 15:30, 2026-01-15T15:30, 2026-01, 2026-W03) and silently stays empty for
+// anything else ("15/01/2026", "Jan 15, 2026", "3pm"), so what an agent writes is turned into that format first. Returns { value, note? } or { error }.
+const ZOD_MONTHS = ['jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec']
+function zodTemporalValue(type, raw) {
+  const s = String(raw ?? '').trim()
+  const p2 = (n) => String(n).padStart(2, '0')
+  const date = (t) => {
+    let m = /^(\d{4})-(\d{1,2})-(\d{1,2})$/.exec(t)
+    if (m) return { y: +m[1], mo: +m[2], d: +m[3] }
+    m = /^(\d{1,2})[\/.\-](\d{1,2})[\/.\-](\d{4})$/.exec(t) // 15/01/2026 or 01/15/2026
+    if (m) {
+      const a = +m[1],
+        b = +m[2]
+      if (a > 12) return { y: +m[3], mo: b, d: a, note: 'read as day/month/year' }
+      if (b > 12) return { y: +m[3], mo: a, d: b, note: 'read as month/day/year' }
+      return { y: +m[3], mo: a, d: b, note: 'read as month/day/year (day and month are both 12 or less)' }
+    }
+    m = /^(\d{1,2})(?:st|nd|rd|th)?\s+([a-z]{3})[a-z]*\.?,?\s+(\d{4})$/i.exec(t) // 15 January 2026
+    if (m && ZOD_MONTHS.includes(m[2].toLowerCase())) return { y: +m[3], mo: ZOD_MONTHS.indexOf(m[2].toLowerCase()) + 1, d: +m[1] }
+    m = /^([a-z]{3})[a-z]*\.?\s+(\d{1,2})(?:st|nd|rd|th)?,?\s+(\d{4})$/i.exec(t) // January 15, 2026
+    if (m && ZOD_MONTHS.includes(m[1].toLowerCase())) return { y: +m[3], mo: ZOD_MONTHS.indexOf(m[1].toLowerCase()) + 1, d: +m[2] }
+    return null
+  }
+  const time = (t) => {
+    const m = /^(\d{1,2})(?::(\d{2}))?(?::(\d{2}))?\s*([ap]m)?$/i.exec(t)
+    if (!m) return null
+    let h = +m[1]
+    const mi = +(m[2] || 0)
+    if (m[4]) {
+      if (h < 1 || h > 12) return null
+      h = (h % 12) + (/p/i.test(m[4]) ? 12 : 0)
+    }
+    if (h > 23 || mi > 59) return null
+    return `${p2(h)}:${p2(mi)}${m[3] ? ':' + p2(+m[3]) : ''}`
+  }
+  const okDate = (d) => d && d.mo >= 1 && d.mo <= 12 && d.d >= 1 && d.d <= new Date(d.y, d.mo, 0).getDate()
+  if (type === 'date') {
+    const d = date(s)
+    return okDate(d) ? { value: `${d.y}-${p2(d.mo)}-${p2(d.d)}`, ...(d.note ? { note: d.note } : {}) } : { error: `"${s}" is not a date I can read (use 2026-01-15)` }
+  }
+  if (type === 'time') {
+    const t = time(s)
+    return t ? { value: t } : { error: `"${s}" is not a time I can read (use 15:30)` }
+  }
+  if (type === 'datetime-local') {
+    const m = /^(.*?)(?:[T ]|\s+at\s+)(\d{1,2}(?::\d{2})?(?::\d{2})?\s*(?:[ap]m)?)$/i.exec(s)
+    const d = m && date(m[1].trim()),
+      t = m && time(m[2].trim())
+    return okDate(d) && t ? { value: `${d.y}-${p2(d.mo)}-${p2(d.d)}T${t}`, ...(d.note ? { note: d.note } : {}) } : { error: `"${s}" is not a date and time I can read (use 2026-01-15T15:30)` }
+  }
+  if (type === 'month') {
+    let m = /^(\d{4})-(\d{1,2})$/.exec(s)
+    if (m && +m[2] >= 1 && +m[2] <= 12) return { value: `${m[1]}-${p2(+m[2])}` }
+    m = /^([a-z]{3})[a-z]*\.?,?\s+(\d{4})$/i.exec(s)
+    if (m && ZOD_MONTHS.includes(m[1].toLowerCase())) return { value: `${m[2]}-${p2(ZOD_MONTHS.indexOf(m[1].toLowerCase()) + 1)}` }
+    return { error: `"${s}" is not a month I can read (use 2026-01)` }
+  }
+  if (type === 'week') return /^\d{4}-W\d{2}$/.test(s) ? { value: s } : { error: `"${s}" is not a week I can read (use 2026-W03)` }
+  return { value: s }
+}
+
 // Set one field: type into it, choose its option, tick or untick it. o: { value, checked, clear, submit }
 // Typing goes the way a keyboard does (execCommand insertText: the page gets real input events, so React, Vue and editors see it), and
 // falls back to setting the value with the events frameworks listen for. What the field holds afterwards is read back and reported.
@@ -560,6 +621,27 @@ function pageSet(ref, o) {
   }
   if (type === 'file')
     throw new Error(`item ${ref} is a file chooser: a file cannot be put in it from here; ask the person to choose it`)
+  if (/^(date|time|datetime-local|month|week)$/.test(type)) {
+    // these fields take one exact format and ignore typing: set the value the way the browser's own picker would, tell the page, and read it back
+    const t = zodTemporalValue(type, o.value)
+    if (t.error) throw new Error(`item ${ref}: ${t.error}`)
+    el.focus()
+    const set = Object.getOwnPropertyDescriptor(w.HTMLInputElement.prototype, 'value').set
+    set.call(el, t.value)
+    fire('input')
+    fire('change')
+    const got = el.value
+    if (got !== t.value)
+      throw new Error(`item ${ref} (a ${type} field) did not accept "${t.value}": it holds "${got}"` + (el.min || el.max ? ` (its limits: ${el.min || '-'} to ${el.max || '-'})` : ''))
+    const off = el.validity && (el.validity.rangeOverflow || el.validity.rangeUnderflow)
+    return {
+      ref,
+      value: got,
+      verified: true,
+      ...(t.note ? { note: t.note } : {}),
+      ...(off ? { warning: `the value is outside the field's limits (${el.min || '-'} to ${el.max || '-'}): the page may refuse it` } : {}),
+    }
+  }
   const editable = el.isContentEditable
   const textLike = tag === 'TEXTAREA' || (tag === 'INPUT' && !/^(submit|button|reset|image|range|color)$/.test(type))
   const text = String(o.value ?? '')
