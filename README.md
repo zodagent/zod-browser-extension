@@ -128,7 +128,7 @@ The protocol each tool maps to, with every argument, is in [PROTOCOL.md](PROTOCO
 <p align="center"><img src="docs/images/agent-before.webp" alt="A booking form before the agent acts" width="420"> &nbsp; <img src="docs/images/agent-at-work.webp" alt="The same form while the agent fills it, with the Zod tab saying so" width="420"><br><sub>Before and during, from a real run in a throwaway Chrome profile: the agent's page, in a window of its own.</sub></p>
 
 - **A window of its own.** The first `browser_open` of an agent makes a browser window for it **without taking the focus**; its later pages are tabs in that window. An agent that has not asked for anything for 20 minutes gives its window back (only when the window holds nothing but its own pages).
-- **Pictures take no focus.** `browser_screenshot` of an agent's own tab shows it inside its own window and takes the picture; nothing of yours is brought forward. For a window that is behind others, switch on *Screenshots of background windows* in the popup (it uses Chrome's debugger, which shows a "debugging" bar for a moment).
+- **Pictures take no focus.** `browser_screenshot` of an agent's own tab shows it inside its own window and takes the picture; nothing of yours is brought forward. For a window that is behind others, the extension uses Chrome's debugger (it shows a "debugging" bar for a moment). This is **on by default**; to stop it, switch off *Screenshots of background windows* in the popup, and a picture then needs the window in front.
 - **Several agents at once.** A host can split one connection into several agents by naming them; each name gets its own window and its own current tab. `browser_tabs` marks the ones that are `yours` and the `current` one.
 - **When you want it in front.** `browser_open { foreground: true }` opens the page in your window like a person would, and `browser_activate` brings a tab and its window to the front on purpose.
 - **A pause button.** The switch in the popup stops all agent control, and the side panel keeps working. The daemon has a second one: `zod-daemon pause`.
@@ -156,7 +156,7 @@ Chrome shows a long list when you load the extension. It is long because the ext
 | `contextMenus` | *Open Zod side panel* on right-click |
 | `storage` | Remember the popup's switches, the profile name and where the side panel was left |
 | `alarms` | Give an idle agent's window back after 20 minutes |
-| `debugger` | **Only** for *Screenshots of background windows* (off by default): the picture then comes from Chrome's debugging protocol. Chrome cannot make this permission optional, so it sits in the manifest; the switch in the popup is what decides whether it is used |
+| `debugger` | **Only** for *Screenshots of background windows* (on by default since 1.19.3; the popup switch turns it off): the picture then comes from Chrome's debugging protocol. Chrome cannot make this permission optional, so it sits in the manifest; the switch in the popup is what decides whether it is used |
 
 ## Privacy and security
 
@@ -175,7 +175,7 @@ Chrome shows a long list when you load the extension. It is long because the ext
 | The agent says **the daemon is paused** | `zod-daemon resume`. (The popup's own switch is separate: it pauses only this Chrome.) |
 | A banner says **Reload the extension now** | The daemon downloaded a newer extension. Press the button. Automatic reloading works when Chrome loads the extension from the daemon's folder (`zod-daemon extension install`). |
 | The side panel is blank or asks to pair | Chrome asks once to allow *local network access* for the web app: allow it. Then update the daemon to 0.8.2 or newer (`zod-daemon update`). |
-| A screenshot of a background window fails | Switch on *Screenshots of background windows* in the popup, or ask for the picture with the window in front. |
+| A screenshot of a background window fails | Check that *Screenshots of background windows* is on in the popup (it is by default), or ask for the picture with the window in front. |
 | An agent cannot click on `chrome://…` | Chrome forbids controlling its own pages and the Web Store. |
 
 ## FAQ
