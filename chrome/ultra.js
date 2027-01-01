@@ -247,10 +247,18 @@ function pageUltraSnapshot(opts) {
     semantics,
     pageKey[6],
   ])
+  let focused = null
+  try {
+    const ae = document.activeElement
+    if (ae && c.ids.has(ae)) focused = indices.get(ae) || null
+  } catch {
+    /* */
+  }
   return {
     url: location.href,
     title: document.title,
     text,
+    focused,
     elements,
     actions,
     marker,
