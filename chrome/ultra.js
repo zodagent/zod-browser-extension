@@ -104,6 +104,132 @@ function ultraGuard(el) {
     scope?.innerText?.slice(0, 6000) || '',
   ]
 }
+// ── Activity monitor: the page's own bubbling events, mutations and pending fetches ────────────────────────────────────────────────
+// Installed once per page lifetime on the persistent __zodFast cache. The loop uses this instead of blind sleeps: a WAIT resolves when
+// the page has actually gone quiet (no events/mutations for a quiet window and no tracked fetch/XHR/timer pending), bounded by a cap.
+function ultraActivityState() {
+  const c = ultraCache()
+  if (c.activity) return c.activity
+  const act = {
+    installedAt: performance.now(),
+    events: [], // recent meaningful bubbling events, compact
+    mutations: 0, // total mutation records seen
+    batches: [], // last mutation batches
+    lastEventAt: 0,
+    lastMutationAt: 0,
+  }
+  c.activity = act
+  const nodeOf = (target) => {
+    try {
+      return target instanceof Element && c.ids.has(target) ? c.ids.get(target) : null
+    } catch {
+      return null
+    }
+  }
+  const meaningful = new Set([
+    'click', 'input', 'change', 'submit', 'keydown', 'keyup', 'focusin', 'toggle', 'beforeinput', 'compositionend', 'pointerdown',
+  ])
+  const onEvent = (e) => {
+    try {
+      if (!meaningful.has(e.type)) return
+      act.events.push({
+        t: Math.round(performance.now() - act.installedAt),
+        type: e.type,
+        node: nodeOf(e.target),
+        tag: e.target && e.target.tagName ? String(e.target.tagName).toLowerCase() : '',
+      })
+      if (act.events.length > 24) act.events.shift()
+      act.lastEventAt = performance.now()
+    } catch {
+      /* event target gone */
+    }
+  }
+  try {
+    for (const ty of meaningful) document.addEventListener(ty, onEvent, true)
+  } catch {
+    /* no document yet */
+  }
+  try {
+    if (typeof MutationObserver === 'function' && document.documentElement) {
+      const mo = new MutationObserver((muts) => {
+        let child = 0, attrs = 0, chars = 0, added = 0
+        for (const m of muts) {
+          if (m.type === 'childList') {
+            child++
+            added += m.addedNodes ? m.addedNodes.length : 0
+          } else if (m.type === 'attributes') attrs++
+          else if (m.type === 'characterData') chars++
+        }
+        act.mutations += muts.length
+        act.lastMutationAt = performance.now()
+        act.batches.push({ t: Math.round(performance.now() - act.installedAt), n: muts.length, child, attrs, chars, added })
+        if (act.batches.length > 8) act.batches.shift()
+      })
+      mo.observe(document.documentElement, { childList: true, subtree: true, attributes: true, characterData: true })
+      act.observer = mo
+    }
+  } catch {
+    /* mutation observation unavailable */
+  }
+  return act
+}
+
+function ultraPendingCount() {
+  try {
+    return Number(document.documentElement && document.documentElement.getAttribute('data-zod-pending')) || 0
+  } catch {
+    return 0
+  }
+}
+
+// Compact activity block for the decision model: is the page still changing, what just happened, what is in flight.
+function ultraActivitySummary() {
+  const act = ultraActivityState()
+  const now = performance.now()
+  const last = Math.max(act.lastEventAt, act.lastMutationAt)
+  const idleMs = last ? Math.min(60000, Math.round(now - last)) : 60000
+  const pending = ultraPendingCount()
+  return {
+    busy: idleMs < 350 || pending > 0,
+    idle_ms: idleMs,
+    pending,
+    mutations: act.mutations,
+    events: act.events.slice(-10),
+    mutation_batches: act.batches.slice(-4),
+  }
+}
+
+// Event-driven bounded wait. Resolves when the page is quiet for `quietMs` (no new event/mutation, no pending work), or at `maxMs`.
+// Polls with setTimeout (not setInterval) so it also runs in the node test VM.
+function ultraWaitQuiet(opts) {
+  const o = opts || {}
+  const quietMs = Math.max(60, Number(o.quietMs) || 280)
+  const maxMs = Math.min(12000, Math.max(120, Number(o.maxMs) || 6000))
+  const act = ultraActivityState()
+  return new Promise((resolve) => {
+    const t0 = performance.now()
+    let lastSeen = t0
+    const finish = (why) => {
+      resolve({
+        waitedMs: Math.max(0, Math.round(performance.now() - t0)),
+        why,
+        pending: ultraPendingCount(),
+        mutations: act.mutations,
+      })
+    }
+    const tick = () => {
+      const now = performance.now()
+      const globalLast = Math.max(act.lastEventAt, act.lastMutationAt)
+      if (globalLast > lastSeen) lastSeen = globalLast
+      const quietFor = now - Math.max(lastSeen, t0)
+      if (ultraPendingCount() === 0 && quietFor >= quietMs) return finish('quiet')
+      if (now - t0 >= maxMs) return finish('cap')
+      setTimeout(tick, 60)
+    }
+    setTimeout(tick, 60)
+  })
+}
+
 // One atomic snapshot: element table, typed actions, visible text, marker, page key and per-node guards.
 function pageUltraSnapshot(opts) {
   const o = opts || {}
@@ -259,6 +385,7 @@ function pageUltraSnapshot(opts) {
     title: document.title,
     text,
     focused,
+    activity: ultraActivitySummary(),
     elements,
     actions,
     marker,
@@ -275,7 +402,7 @@ function pageUltraCheck(action, marker, guard, observedPageKey) {
   if (!action || typeof action !== 'object') throw new Error('no action given')
   const kind = action.kind
   if (action.id === 'wait' || kind === 'wait') {
-    if (marker && ultraMarker() !== marker) return { stale: true, reason: 'page changed since the decision' }
+    // WAIT is the operation that is allowed to observe a changing page: never reject it as stale.
     return { executed: 'wait', kind: 'wait' }
   }
   if (action.id === 'scroll_down' || action.id === 'scroll_up' || kind === 'scroll') {
@@ -336,48 +463,58 @@ function pageUltraCheck(action, marker, guard, observedPageKey) {
   if (covered) return { stale: true, reason: 'the target is covered: read the page again' }
   return { x, y, inView: true, covered: false, node: action.node, kind }
 }
-// Bounded wait after an action: two animation frames or 50 ms; up to 200 ms for visible combobox suggestions.
+// Short bounded settle after an action: two animation frames, then finish as soon as the page's events/mutations go quiet;
+// hard cap 50 ms (200 ms for combobox suggestions). Long waits for streaming replies are the WAIT action (pageUltraWait).
 function pageUltraSettle(action) {
   const field = action?.kind === 'fill' || action?.kind === 'click' ? ultraNode(action.node) : null
   const autocomplete = action?.kind === 'fill' && field?.getAttribute('role') === 'combobox'
   const cap = autocomplete ? 200 : 50
+  const act = ultraActivityState()
   return new Promise((resolve) => {
     let frames = 0,
       done = false
+    const t0 = performance.now()
     const finish = (why) => {
       if (done) return
       done = true
-      resolve({ waitedMs: Math.round(performance.now() - t0), why })
+      resolve({ waitedMs: Math.max(0, Math.round(performance.now() - t0)), why })
     }
-    const t0 = performance.now()
     setTimeout(() => finish('cap'), cap)
+    const suggestionsShown = () => {
+      const ids = (field?.getAttribute('aria-controls') || field?.getAttribute('aria-owns') || '')
+        .split(/\s+/)
+        .filter(Boolean)
+      const roots = ids.length ? ids.map((id) => document.getElementById(id)).filter(Boolean) : [document]
+      const options = roots.flatMap((root) => [...root.querySelectorAll('[role="option"]')])
+      return options.some((e) => {
+        const r = e.getBoundingClientRect()
+        return (
+          r.width &&
+          r.height &&
+          r.bottom > 0 &&
+          r.top < innerHeight &&
+          e.checkVisibility?.({ checkOpacity: true, checkVisibilityCSS: true }) !== false
+        )
+      })
+    }
     const ready = () => {
       if (done) return
       if (++frames >= 2) {
+        if (autocomplete && suggestionsShown()) return finish('suggestions')
+        // Event-driven early exit: nothing has happened since the action and no work is pending.
+        const last = Math.max(act.lastEventAt, act.lastMutationAt)
+        if (ultraPendingCount() === 0 && (!last || performance.now() - last >= 16)) return finish('quiet')
         if (!autocomplete) return finish('frames')
-        const ids = (field?.getAttribute('aria-controls') || field?.getAttribute('aria-owns') || '')
-          .split(/\s+/)
-          .filter(Boolean)
-        const roots = ids.length ? ids.map((id) => document.getElementById(id)).filter(Boolean) : [document]
-        const options = roots.flatMap((root) => [...root.querySelectorAll('[role="option"]')])
-        if (
-          options.some((e) => {
-            const r = e.getBoundingClientRect()
-            return (
-              r.width &&
-              r.height &&
-              r.bottom > 0 &&
-              r.top < innerHeight &&
-              e.checkVisibility?.({ checkOpacity: true, checkVisibilityCSS: true }) !== false
-            )
-          })
-        )
-          return finish('suggestions')
       }
       requestAnimationFrame(ready)
     }
     requestAnimationFrame(ready)
   })
+}
+
+// The WAIT action: stay until the page is genuinely quiet (streaming reply finished, navigation rendered), bounded.
+function pageUltraWait(opts) {
+  return ultraWaitQuiet(opts)
 }
 // Used only when the debugger cannot do a trusted click.
 function pageUltraActPage(action) {
@@ -391,8 +528,10 @@ function ultraMarker() {
   return snap ? snap.marker : null
 }
 
-;(globalThis.__zod ||= { v: 6 }).ultraSnapshot = pageUltraSnapshot
+;(globalThis.__zod ||= { v: 7 }).ultraSnapshot = pageUltraSnapshot
 globalThis.__zod.ultraCheck = pageUltraCheck
 globalThis.__zod.ultraSettle = pageUltraSettle
+globalThis.__zod.ultraWait = pageUltraWait
+globalThis.__zod.ultraActivity = ultraActivitySummary
 globalThis.__zod.ultraActPage = pageUltraActPage
-globalThis.__zod.v = 6
+globalThis.__zod.v = 7

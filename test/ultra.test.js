@@ -115,7 +115,7 @@ const list = el('select', {
 const controls = [button, from, list]
 const ctx = world(controls, 'Flights')
 const z = ctx.globalThis.__zod
-ok(z.v === 6, 'version is 6')
+ok(z.v === 7, 'version is 7')
 const snap = z.ultraSnapshot({})
 ok(snap.elements.length === 3, 'three indexed elements')
 ok(snap.elements[0].index === '1' && snap.elements[0].label === 'Search', 'element 1 is the button')
@@ -130,6 +130,8 @@ ok(['scroll_down', 'wait'].every((id) => snap.actions.some((a) => a.id === id)),
 ok(typeof snap.marker === 'string' && snap.marker.length > 20, 'marker')
 ok(Array.isArray(snap.page_key) && snap.guards['1'] && snap.guards['2'], 'page key and guards')
 ok(ctx.globalThis.__zodRefs.get(1) === button, 'numeric ref resolves to the live node')
+ok(snap.activity && Array.isArray(snap.activity.events) && typeof snap.activity.busy === 'boolean', 'activity summary in snapshot')
+ok(typeof z.ultraActivity === 'function' && typeof z.ultraWait === 'function', 'activity + wait exposed')
 
 // Freshness: unchanged page passes, changed text fails, changed guard fails.
 const click = byKind('click').find((a) => a.index === '1')

@@ -796,30 +796,37 @@ async function ultraSnapshot(tabId, a) {
 async function ultraAct(tabId, a) {
   const action = a.action
   if (!action || typeof action !== 'object') throw new Error('give an observed action')
+  const isWait = action.id === 'wait' || action.kind === 'wait'
   const checked = await inPage(tabId, 'ultraCheck', [action, a.marker, a.guard, a.pageKey])
   if (checked.stale) throw new Error('stale: ' + checked.reason)
   let result = { executed: action.id, ...checked }
   const kind = action.kind
-  if (kind === 'click' || kind === 'fill') {
-    let real = false
+  if (isWait) {
+    // Event-driven wait: quiet mutations/events/pending work, up to ~8 s (under the 30 s relay timeout).
+    result.wait = await inPage(tabId, 'ultraWait', [{ quietMs: 320, maxMs: 8000 }])
+  } else if (kind === 'click' || kind === 'fill') {
     try {
       await cdp.realClick(tabId, checked.x, checked.y)
-      real = true
       result.real = true
     } catch {
       result = { ...result, ...(await inPage(tabId, 'ultraActPage', [{ ...action, kind: 'click' }])) }
     }
     if (kind === 'fill') {
       if (typeof a.text !== 'string' || !a.text.length) throw new Error('TYPE_TEXT needs a text value')
-      result = { ...result, ...(await inPage(tabId, 'type', [action.node, a.text])) }
+      // `type` resolves __zodRefs by the snapshot INDEX (action.index), not the stable node id.
+      result = { ...result, ...(await inPage(tabId, 'type', [action.index, a.text])) }
     }
+    await inPage(tabId, 'ultraSettle', [action])
   }
-  await inPage(tabId, 'ultraSettle', [action])
-  // A click that starts a navigation may have no document yet; wait only until there is one (bounded).
+  // A click that starts a navigation may have no document yet; wait only until there is one (bounded, event-aware).
   let after = null
-  for (let i = 0; i < 6 && !after; i++) {
-    after = await inPage(tabId, 'ultraSnapshot', [{ maxElements: a.maxElements, maxText: a.maxText }])
-    if (!after) await sleep(50)
+  for (let i = 0; i < 10 && !after; i++) {
+    try {
+      after = await inPage(tabId, 'ultraSnapshot', [{ maxElements: a.maxElements, maxText: a.maxText }])
+    } catch {
+      after = null
+    }
+    if (!after) await sleep(80)
   }
   return { ...result, after: after || { unavailable: 'the page is still loading' } }
 }
