@@ -1,0 +1,390 @@
+// ── Ultrafast, structured browser control inside the page ──────────────────────────────────────────────────────────────────────────
+// Loaded after page.js and page-keys.js into the tab's isolated world. It exposes three commands on globalThis.__zod:
+//   ultraSnapshot: ONE atomic read of visible controls and text, with stable numeric node ids, a freshness marker,
+//                  form-state key and per-node guards;
+//   ultraCheck:    freshness, visibility and occlusion check before an action (and execution of select/scroll/wait);
+//   ultraSettle:   a bounded wait of 2 animation frames / 50 ms, or 200 ms for combobox suggestions;
+//   ultraActPage:  page-level fallback for a click when the debugger is unavailable.
+// The model only ever picks an operation and an index from the observed table. It never supplies a selector, a coordinate or code.
+
+var ZOD_ULTRA_MAX_EL = 250
+var ZOD_ULTRA_MAX_TEXT = 6000
+
+function ultraCache() {
+  return (globalThis.__zodFast ||= { ids: new WeakMap(), nodes: new Map(), next: 1 })
+}
+function ultraIdentity(el) {
+  const c = ultraCache()
+  if (!c.ids.has(el)) {
+    const id = c.next++
+    c.ids.set(el, id)
+    c.nodes.set(id, el)
+  }
+  const id = c.ids.get(el)
+  c.nodes.set(id, el)
+  return id
+}
+function ultraNode(id) {
+  const c = ultraCache()
+  return typeof id === 'number' ? c.nodes.get(id) : null
+}
+function ultraVisible(el) {
+  if (!el?.isConnected || el.closest('[aria-hidden="true"],[inert]')) return false
+  if (!zodVisible(el)) return false
+  if (typeof el.checkVisibility === 'function') {
+    try {
+      return el.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true })
+    } catch {
+      /* older Chrome */
+    }
+  }
+  return true
+}
+function ultraRole(el) {
+  const explicit = el.getAttribute('role')
+  const roles = [
+    'button', 'link', 'checkbox', 'radio', 'switch', 'tab', 'menuitem', 'menuitemradio', 'option',
+    'gridcell', 'combobox', 'textbox', 'searchbox', 'spinbutton',
+  ]
+  if (roles.includes(explicit)) return explicit
+  const tag = el.tagName.toLowerCase()
+  if (tag === 'button' || tag === 'summary') return 'button'
+  if (tag === 'a') return 'link'
+  if (tag === 'select') return 'combobox'
+  if (tag === 'textarea' || el.isContentEditable) return 'textbox'
+  if (tag === 'input') {
+    const t = String(el.type || 'text').toLowerCase()
+    if (t === 'checkbox' || t === 'radio') return t
+    if (['button', 'submit', 'reset', 'image'].includes(t)) return 'button'
+    if (t === 'search') return 'searchbox'
+    if (t === 'number') return 'spinbutton'
+    if (['text', 'email', 'url', 'tel', 'date', 'time', 'datetime-local', 'month', 'week', 'password'].includes(t)) return 'textbox'
+  }
+  return null
+}
+function ultraEditable(el, role) {
+  if (el.readOnly || el.getAttribute('aria-readonly') === 'true' || el.disabled) return false
+  if (['textbox', 'searchbox', 'spinbutton'].includes(role)) return true
+  return role === 'combobox' && ['INPUT', 'TEXTAREA'].includes(el.tagName)
+}
+function ultraSafe(el) {
+  return !['password', 'file', 'hidden'].includes(String(el.type || '').toLowerCase())
+}
+function ultraPageKey() {
+  const c = ultraCache()
+  return [
+    performance.timeOrigin,
+    location.href,
+    scrollX,
+    scrollY,
+    innerWidth,
+    innerHeight,
+    [...document.querySelectorAll('input,textarea,select')]
+      .filter(ultraSafe)
+      .map((e) => [ultraIdentity(e), e.value, e.checked, e.selectedIndex, e.disabled, e.readOnly]),
+  ]
+}
+function ultraGuard(el) {
+  if (!ultraVisible(el)) return null
+  const scope = el.closest('form,dialog,[role="dialog"],article,li,tr,[role="row"]') || el.parentElement
+  return [
+    ultraIdentity(el),
+    ultraRole(el),
+    zodLabel(el),
+    el.value ?? null,
+    el.checked ?? null,
+    el.selectedIndex ?? null,
+    el.readOnly ?? null,
+    !!el.disabled,
+    el.getAttribute('aria-disabled'),
+    el.getAttribute('aria-expanded'),
+    el.getAttribute('aria-checked'),
+    el.getAttribute('aria-selected'),
+    el.getAttribute('href'),
+    scope?.innerText?.slice(0, 6000) || '',
+  ]
+}
+// One atomic snapshot: element table, typed actions, visible text, marker, page key and per-node guards.
+function pageUltraSnapshot(opts) {
+  const o = opts || {}
+  const maxEl = Math.min(ZOD_ULTRA_MAX_EL, Math.max(1, Number(o.maxElements) || ZOD_ULTRA_MAX_EL))
+  const maxText = Math.min(ZOD_ULTRA_MAX_TEXT, Math.max(200, Number(o.maxText) || ZOD_ULTRA_MAX_TEXT))
+  if (!document.body) return null
+  const c = ultraCache()
+  for (const [id, el] of c.nodes) if (!el.isConnected) c.nodes.delete(id)
+
+  const elements = [],
+    indices = new Map(),
+    targets = {},
+    actions = []
+  const addAction = (a) => {
+    if (actions.length < maxEl) actions.push(a)
+  }
+  for (const el of zodCollect()) {
+    if (!ultraSafe(el) || !ultraVisible(el) || !zodInView(el)) continue
+    if (el.disabled || el.getAttribute('aria-disabled') === 'true') continue
+    const role = ultraRole(el)
+    if (!role) continue
+    const r = zodRect(el),
+      x = r.left + r.width / 2,
+      y = r.top + r.height / 2
+    if (!(r.width > 0 && r.height > 0 && x >= 0 && y >= 0 && x < innerWidth && y < innerHeight)) continue
+    if (role === 'gridcell' && el.querySelector('button,[role="button"]')) continue
+
+    const node = ultraIdentity(el)
+    let index = indices.get(el)
+    if (!index) {
+      if (elements.length >= maxEl) continue
+      index = String(elements.length + 1)
+      indices.set(el, index)
+      const item = {
+        index,
+        node,
+        role,
+        label: (zodLabel(el) || role).slice(0, 120),
+        tag: el.tagName.toLowerCase(),
+        operations: [],
+      }
+      const value = el.value ?? (el.isContentEditable || role === 'combobox' ? el.innerText.trim() : '')
+      if (value !== undefined && value !== null) item.value = String(value).slice(0, 120)
+      for (const k of ['checked', 'selected', 'expanded']) {
+        const v = el.getAttribute('aria-' + k)
+        if (v !== null) item[k] = v
+      }
+      if (el.type === 'checkbox' || el.type === 'radio') item.checked = String(!!el.checked)
+      if (el.tagName === 'SELECT') {
+        item.value = [...el.selectedOptions].map((x) => x.text.trim()).join(', ')
+        item.options = []
+      }
+      elements.push(item)
+    }
+    const item = elements[Number(index) - 1]
+    const rect = { x: Math.round(r.left), y: Math.round(r.top), w: Math.round(r.width), h: Math.round(r.height) }
+    const base = { index, node, role, label: item.label, rect }
+    if (el.tagName === 'SELECT') {
+      for (const opt of el.options) {
+        if (opt.disabled || opt.closest('optgroup[disabled]')) continue
+        const target = `${index}:${item.options.length + 1}`
+        item.options.push({ index: target, label: opt.text.trim(), value: opt.value })
+        if (!item.operations.includes('SELECT')) item.operations.push('SELECT')
+        ;(targets.SELECT ||= {})[target] = {
+          ...base,
+          id: target,
+          kind: 'select',
+          value: opt.value,
+          label: `${item.label} → ${opt.text.trim()}`,
+          current_value: item.value,
+        }
+      }
+      continue
+    }
+    if (ultraEditable(el, role)) {
+      if (!item.operations.includes('TYPE_TEXT')) item.operations.push('TYPE_TEXT')
+      ;(targets.TYPE_TEXT ||= {})[index] = {
+        ...base,
+        id: index,
+        kind: 'fill',
+        value: item.value || '',
+        current_value: item.value || '',
+      }
+      if (!item.operations.includes('CLICK')) item.operations.push('CLICK')
+      ;(targets.CLICK ||= {})[index] = {
+        ...base,
+        id: index,
+        kind: 'click',
+        value: item.value || '',
+        label: 'Open ' + item.label,
+      }
+    } else {
+      if (!item.operations.includes('CLICK')) item.operations.push('CLICK')
+      ;(targets.CLICK ||= {})[index] = {
+        ...base,
+        id: index,
+        kind: 'click',
+        value: item.value || '',
+      }
+    }
+  }
+  for (const op of ['CLICK', 'TYPE_TEXT', 'SELECT']) for (const a of Object.values(targets[op] || {})) addAction(a)
+  const omitted = Math.max(0, actions.length - maxEl)
+  actions.length = Math.min(actions.length, maxEl)
+  if (scrollY + innerHeight < document.documentElement.scrollHeight - 2)
+    actions.push({ id: 'scroll_down', kind: 'scroll', direction: 'down', label: 'Scroll down', delta: 560 })
+  if (scrollY > 0) actions.push({ id: 'scroll_up', kind: 'scroll', direction: 'up', label: 'Scroll up', delta: -560 })
+  actions.push({ id: 'wait', kind: 'wait', label: 'Wait for the page to update' })
+
+  // Keep the existing browser_* commands working on the same integer ids.
+  const refs = (globalThis.__zodRefs = new Map())
+  const descs = (globalThis.__zodDescs = new Map())
+  for (const { index, node } of elements) {
+    const el = c.nodes.get(node)
+    refs.set(Number(index), el)
+    try {
+      descs.set(Number(index), zodDesc(el))
+    } catch {
+      /* position only */
+    }
+  }
+  const text = zodVisibleText(maxText)
+  const pageKey = ultraPageKey()
+  const guards = {}
+  for (const el of c.nodes.values()) {
+    if (el.isConnected) {
+      const g = ultraGuard(el)
+      if (g) guards[String(g[0])] = g
+    }
+  }
+  const semantics = elements.map(({ rect, tag, node, ...rest }) => rest)
+  const marker = JSON.stringify([
+    performance.timeOrigin,
+    location.href,
+    scrollX,
+    scrollY,
+    innerWidth,
+    innerHeight,
+    document.title,
+    text,
+    semantics,
+    pageKey[6],
+  ])
+  return {
+    url: location.href,
+    title: document.title,
+    text,
+    elements,
+    actions,
+    marker,
+    page_key: pageKey,
+    guards,
+    omitted_actions: omitted,
+    w: innerWidth,
+    h: innerHeight,
+    scroll: { y: Math.round(scrollY), of: document.documentElement.scrollHeight, viewport: innerHeight },
+  }
+}
+// Freshness and hit-testing before any input. Returns coordinates for a real click, or executes select/scroll/wait here.
+function pageUltraCheck(action, marker, guard, observedPageKey) {
+  if (!action || typeof action !== 'object') throw new Error('no action given')
+  const kind = action.kind
+  if (action.id === 'wait' || kind === 'wait') {
+    if (marker && ultraMarker() !== marker) return { stale: true, reason: 'page changed since the decision' }
+    return { executed: 'wait', kind: 'wait' }
+  }
+  if (action.id === 'scroll_down' || action.id === 'scroll_up' || kind === 'scroll') {
+    if (marker && ultraMarker() !== marker) return { stale: true, reason: 'page changed since the decision' }
+    const dir = action.direction || (action.delta < 0 ? 'up' : 'down')
+    return { executed: action.id, kind: 'scroll', ...pageScroll(dir, 1, null) }
+  }
+  if (typeof action.node !== 'number') return { stale: true, reason: 'the action does not name an observed node' }
+  let el = ultraNode(action.node)
+  if (!el?.isConnected) {
+    try {
+      el = zodEl(action.node)
+    } catch {
+      return { stale: true, reason: 'the element is gone: read the page again' }
+    }
+  }
+  if (!el?.isConnected) return { stale: true, reason: 'the element is gone: read the page again' }
+  const currentKey = ultraPageKey()
+  if (guard != null) {
+    const now = ultraGuard(el)
+    if (JSON.stringify([currentKey, now]) !== JSON.stringify([observedPageKey, guard]))
+      return { stale: true, reason: 'the target changed since the decision' }
+  } else if (marker && ultraMarker() !== marker) {
+    return { stale: true, reason: 'page changed since the decision' }
+  }
+  if (!ultraVisible(el) || el.disabled || el.closest('[aria-disabled="true"],[inert]'))
+    return { stale: true, reason: 'the target is hidden or disabled now' }
+  if (kind === 'fill' && (el.readOnly || el.getAttribute('aria-readonly') === 'true'))
+    return { stale: true, reason: 'the field is read only now' }
+  if (kind === 'select') {
+    if (el.tagName !== 'SELECT') return { stale: true, reason: 'the target is no longer a dropdown' }
+    const exists = [...el.options].some((o) => o.value === action.value && !o.disabled && !o.closest('optgroup[disabled]'))
+    if (!exists) return { stale: true, reason: 'the option is gone: read the page again' }
+    el.value = action.value
+    el.dispatchEvent(new (zodWin(el).Event)('input', { bubbles: true }))
+    el.dispatchEvent(new (zodWin(el).Event)('change', { bubbles: true }))
+    return { executed: action.id, kind: 'select', selected: el.value }
+  }
+  el.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' })
+  const r = zodRect(el),
+    x = r.left + r.width / 2,
+    y = r.top + r.height / 2
+  if (!(r.width > 0 && r.height > 0 && x >= 0 && y >= 0 && x < innerWidth && y < innerHeight))
+    return { stale: true, reason: 'the target is outside the view: read the page again' }
+  let covered = false
+  if (el.ownerDocument === document) {
+    const top = document.elementFromPoint(x, y)
+    const hosts = []
+    for (let r2 = el.getRootNode(); r2?.host; r2 = r2.host.getRootNode()) hosts.push(r2.host)
+    covered =
+      !!top &&
+      top !== el &&
+      !el.contains(top) &&
+      !top.contains(el) &&
+      !hosts.some((h) => h === top || top.contains(h) || h.contains(top)) &&
+      !(top.closest?.('label') && top.closest('label').control === el)
+  }
+  if (covered) return { stale: true, reason: 'the target is covered: read the page again' }
+  return { x, y, inView: true, covered: false, node: action.node, kind }
+}
+// Bounded wait after an action: two animation frames or 50 ms; up to 200 ms for visible combobox suggestions.
+function pageUltraSettle(action) {
+  const field = action?.kind === 'fill' || action?.kind === 'click' ? ultraNode(action.node) : null
+  const autocomplete = action?.kind === 'fill' && field?.getAttribute('role') === 'combobox'
+  const cap = autocomplete ? 200 : 50
+  return new Promise((resolve) => {
+    let frames = 0,
+      done = false
+    const finish = (why) => {
+      if (done) return
+      done = true
+      resolve({ waitedMs: Math.round(performance.now() - t0), why })
+    }
+    const t0 = performance.now()
+    setTimeout(() => finish('cap'), cap)
+    const ready = () => {
+      if (done) return
+      if (++frames >= 2) {
+        if (!autocomplete) return finish('frames')
+        const ids = (field?.getAttribute('aria-controls') || field?.getAttribute('aria-owns') || '')
+          .split(/\s+/)
+          .filter(Boolean)
+        const roots = ids.length ? ids.map((id) => document.getElementById(id)).filter(Boolean) : [document]
+        const options = roots.flatMap((root) => [...root.querySelectorAll('[role="option"]')])
+        if (
+          options.some((e) => {
+            const r = e.getBoundingClientRect()
+            return (
+              r.width &&
+              r.height &&
+              r.bottom > 0 &&
+              r.top < innerHeight &&
+              e.checkVisibility?.({ checkOpacity: true, checkVisibilityCSS: true }) !== false
+            )
+          })
+        )
+          return finish('suggestions')
+      }
+      requestAnimationFrame(ready)
+    }
+    requestAnimationFrame(ready)
+  })
+}
+// Used only when the debugger cannot do a trusted click.
+function pageUltraActPage(action) {
+  if (action?.kind === 'click') return pageClick(action.node, null, null, {})
+  if (action?.kind === 'fill') return pageSet(action.node, { value: String(action.text ?? ''), clear: true })
+  return { executed: action?.id }
+}
+
+function ultraMarker() {
+  const snap = pageUltraSnapshot({})
+  return snap ? snap.marker : null
+}
+
+;(globalThis.__zod ||= { v: 6 }).ultraSnapshot = pageUltraSnapshot
+globalThis.__zod.ultraCheck = pageUltraCheck
+globalThis.__zod.ultraSettle = pageUltraSettle
+globalThis.__zod.ultraActPage = pageUltraActPage
+globalThis.__zod.v = 6

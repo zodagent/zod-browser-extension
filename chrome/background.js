@@ -128,6 +128,8 @@ const describe = (cmd, a) =>
     press: `pressing ${a.key || 'a key'}`,
     scroll: `scrolling ${a.direction || 'down'}`,
     snapshot: 'reading the page…',
+    ultra_snapshot: 'reading the page…',
+    ultra_act: `acting on the page (${a.action?.kind || ''})…`,
     find: `looking for “${String(a.query || '').slice(0, 30)}”`,
     screenshot: 'taking a picture…',
     eval: 'running a script…',
@@ -339,7 +341,7 @@ async function inPage(tabId, name, args = []) {
       target: { tabId },
       func: async (n, a) => {
         const z = globalThis.__zod
-        if (z?.v !== 5) return { missing: true }
+        if (z?.v !== 6) return { missing: true }
         try {
           return { ok: true, result: await z[n](...a) }
         } catch (e) {
@@ -352,7 +354,7 @@ async function inPage(tabId, name, args = []) {
   try {
     r = await call()
     if (r?.[0]?.result?.missing) {
-      await chrome.scripting.executeScript({ target: { tabId }, files: ['page.js', 'page-keys.js'] })
+      await chrome.scripting.executeScript({ target: { tabId }, files: ['page.js', 'page-keys.js', 'ultra.js'] })
       r = await call()
     }
   } catch (e) {
@@ -785,6 +787,43 @@ chrome.tabs.onUpdated.addListener((tabId, info) => {
   if (info.status === 'loading' && trackedTabs.has(tabId)) trackTab(tabId)
 })
 
+// ── Ultrafast path: one atomic snapshot, one guarded action that carries the next snapshot ───────────────────────────────────────────
+// No fixed post-action sleeps and no screenshots: the page waits at most two animation frames / 50 ms (200 ms for combobox suggestions),
+// and every decision is checked against a freshness marker or a per-node guard before input.
+async function ultraSnapshot(tabId, a) {
+  return inPage(tabId, 'ultraSnapshot', [{ maxElements: a.maxElements, maxText: a.maxText }])
+}
+async function ultraAct(tabId, a) {
+  const action = a.action
+  if (!action || typeof action !== 'object') throw new Error('give an observed action')
+  const checked = await inPage(tabId, 'ultraCheck', [action, a.marker, a.guard, a.pageKey])
+  if (checked.stale) throw new Error('stale: ' + checked.reason)
+  let result = { executed: action.id, ...checked }
+  const kind = action.kind
+  if (kind === 'click' || kind === 'fill') {
+    let real = false
+    try {
+      await cdp.realClick(tabId, checked.x, checked.y)
+      real = true
+      result.real = true
+    } catch {
+      result = { ...result, ...(await inPage(tabId, 'ultraActPage', [{ ...action, kind: 'click' }])) }
+    }
+    if (kind === 'fill') {
+      if (typeof a.text !== 'string' || !a.text.length) throw new Error('TYPE_TEXT needs a text value')
+      result = { ...result, ...(await inPage(tabId, 'type', [action.node, a.text])) }
+    }
+  }
+  await inPage(tabId, 'ultraSettle', [action])
+  // A click that starts a navigation may have no document yet; wait only until there is one (bounded).
+  let after = null
+  for (let i = 0; i < 6 && !after; i++) {
+    after = await inPage(tabId, 'ultraSnapshot', [{ maxElements: a.maxElements, maxText: a.maxText }])
+    if (!after) await sleep(50)
+  }
+  return { ...result, after: after || { unavailable: 'the page is still loading' } }
+}
+
 async function handle(cmd, a, s) {
   if (['tabop', 'windows', 'groups', 'bookmarks', 'history', 'downloads', 'recent'].includes(cmd))
     return chromeOp(cmd, a)
@@ -815,6 +854,8 @@ async function handle(cmd, a, s) {
   const tab = await tabOf(a, s)
   s.tab = tab.id
   trackTab(tab.id) // not awaited: the counter goes into the page while the command starts
+  if (cmd === 'ultra_snapshot') return ultraSnapshot(tab.id, a)
+  if (cmd === 'ultra_act') return ultraAct(tab.id, a)
   if (cmd === 'navigate') {
     if (a.action === 'back' || a.action === 'forward') await goHistory(tab.id, a.action === 'back' ? -1 : 1)
     else {

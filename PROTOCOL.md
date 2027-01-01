@@ -72,8 +72,10 @@ Host → extension: `{ "id": 7, "cmd": "click", "args": { "ref": 3 }, "agent": "
 | `history` | `op` (`search`, `delete`), `q?`, `days?`, `limit?`, `url?` | History |
 | `downloads` | `op` (`list`, `start`, `cancel`, `pause`, `resume`, `show`, `open`), `id?`, `url?`, `filename?`, `q?`, `limit?` | Downloads |
 | `recent` | `op` (`list`, `restore`), `sessionId?`, `limit?` | Recently closed tabs and windows |
+| `ultra_snapshot` | `tabId?`, `maxElements?`, `maxText?` | One atomic read: `elements` (numbered `index`, `node`, `role`, `label`, `value`, `checked`, `selected`, `expanded`, `operations`, `options`), `actions` (`click`, `fill`, `select`, `scroll_down`, `scroll_up`, `wait`, at most 250 element actions), visible `text` (at most 6000 chars), `marker`, `page_key`, `guards`, `w`, `h`, `scroll`. Node ids are stable across snapshots (`__zodFast`) and also work as `ref` in the ordinary commands. |
+| `ultra_act` | `action`, `text?`, `marker?`, `guard?`, `pageKey?`, `tabId?` | Guarded execution of one observed action. Checks `marker` (or `[pageKey, guard]` for clicks/selects) before input, rejects hidden/disabled/covered nodes, uses a trusted debugger click, sets native selects, and answers with `{ executed, real?, ...result, after }`, where `after` is an `ultra_snapshot` taken after a bounded wait (2 animation frames / 50 ms, 200 ms for combobox suggestions). A stale check answers `stale: …`, so the host can re-read and retry. |
 
-A bare address (`example.com/x`) opens as `https`; `localhost`, `127.0.0.1`, `[::1]` and `*.localhost` open as `http`. Every action answers with an `after` snapshot of the page.
+A bare address (`example.com/x`) opens as `https`; `localhost`, `127.0.0.1`, `[::1]` and `*.localhost` open as `http`. Every ordinary action answers with an `after` snapshot of the page; `ultra_act` returns the full structured `after` in the same reply. The `ultra_*` commands let a host run an indexed, screenshot-free agent loop with one browser call per decision: read once with `ultra_snapshot`, ask the model for an operation and an element index, execute with `ultra_act`, and use its `after` as the next observation.
 
 ## MCP
 

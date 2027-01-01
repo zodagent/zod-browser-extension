@@ -94,6 +94,7 @@ async function helloTo(ws) {
       type: 'hello',
       name: 'Chrome',
       version: chrome.runtime.getManifest().version,
+      ultra: true, // speaks ultra_snapshot / ultra_act
       id: chrome.runtime.id,
       ...who,
     }),
