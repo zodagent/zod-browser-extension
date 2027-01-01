@@ -341,7 +341,8 @@ async function inPage(tabId, name, args = []) {
       target: { tabId },
       func: async (n, a) => {
         const z = globalThis.__zod
-        if (z?.v !== 6) return { missing: true }
+        // v6 = ultrafast snapshot/act; v7 = activity monitor + event-driven ultraWait. Older/newer compatible builds pass.
+        if (!z || (z.v || 0) < 6 || typeof z[n] !== 'function') return { missing: true }
         try {
           return { ok: true, result: await z[n](...a) }
         } catch (e) {
