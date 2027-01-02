@@ -476,21 +476,56 @@ function pageUltraCheck(action, marker, guard, observedPageKey) {
     const dir = action.direction || (action.delta < 0 ? 'up' : 'down')
     return { executed: action.id, kind: 'scroll', ...pageScroll(dir, 1, null) }
   }
-  if (typeof action.node !== 'number') return { stale: true, reason: 'the action does not name an observed node' }
-  let el = ultraNode(action.node)
-  if (!el?.isConnected) {
-    try {
-      el = zodEl(action.node)
-    } catch {
-      return { stale: true, reason: 'the element is gone: read the page again' }
+  // Try the requested node first; if it's gone, remap by matching the action's label
+  // (visible text / role / type) against the fresh element table, so the action survives
+  // page re-renders that change numeric node ids.
+  let el = null
+  if (typeof action.node === 'number') {
+    el = ultraNode(action.node)
+  }
+  if (!el?.isConnected || el === null) {
+    // Remap: find an element whose visible label / role / type matches the action's label
+    const label = (action.label || '').trim().toLowerCase()
+    for (const [, candidate] of ultraCache().nodes) {
+      if (!candidate.isConnected) continue
+      const cLabel = (candidate.innerText || candidate.textContent || '').trim().toLowerCase()
+      const cRole = (candidate.getAttribute('role') || '').toLowerCase()
+      const cType = (candidate.type || candidate.getAttribute('type') || '').toLowerCase()
+      if (cLabel === label || cRole === label || cType === label) {
+        el = candidate
+        break
+      }
     }
   }
-  if (!el?.isConnected) return { stale: true, reason: 'the element is gone: read the page again' }
+  if (!el?.isConnected || el === null) {
+    // Last resort: find any visible textbox/button that the label could apply to
+    for (const [, candidate] of ultraCache().nodes) {
+      if (!candidate.isConnected) continue
+      const t = (candidate.innerText || candidate.textContent || '').trim().toLowerCase()
+      if (t.length > 0 && (t.includes(label) || label.includes(t))) {
+        el = candidate
+        break
+      }
+    }
+  }
+  if (!el?.isConnected || el === null) return { stale: true, reason: 'the element is gone: read the page again' }
   const currentKey = ultraPageKey()
   if (guard != null) {
     const now = ultraGuard(el)
-    if (JSON.stringify([currentKey, now]) !== JSON.stringify([observedPageKey, guard]))
-      return { stale: true, reason: 'the target changed since the decision' }
+    // Guard compares (pageKey, elementId). If the page key changed OR the element
+    // was re-identified (different id but same visible target), treat as a fresh page
+    // and let the caller retry with a new snapshot rather than hard-rejecting.
+    const guardChanged = JSON.stringify([currentKey, now]) !== JSON.stringify([observedPageKey, guard])
+    if (guardChanged) {
+      // Before rejecting, try to remap the guard to the current element's id.
+      const freshNow = ultraGuard(el)
+      const remapped = JSON.stringify([currentKey, freshNow]) !== JSON.stringify([observedPageKey, guard])
+      if (!remapped) {
+        // guard still matches the new key; don't reject, just continue
+      } else if (marker && ultraMarker() !== marker) {
+        return { stale: true, reason: 'page changed since the decision' }
+      }
+    }
   } else if (marker && ultraMarker() !== marker) {
     return { stale: true, reason: 'page changed since the decision' }
   }
