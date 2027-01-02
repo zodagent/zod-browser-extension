@@ -182,6 +182,53 @@ function ultraPendingCount() {
   }
 }
 
+// The main/conversation text: for chat sites and articles the answer lives in <main>/<article>, while the whole-page
+// visible text is dominated by nav and sidebars. innerText keeps content scrolled out of view inside a conversation panel.
+function ultraMainText(maxChars) {
+  const cap = Math.max(1000, Number(maxChars) || 12000)
+  try {
+    let root = null
+    const direct = document.querySelector('main, [role="main"], article')
+    if (direct && (direct.innerText || '').trim().length > 80) root = direct
+    if (!root) {
+      let best = null,
+        bestLen = 0
+      for (const el of document.querySelectorAll('main,[role="main"],article,[role="article"],div')) {
+        const t = el.innerText || ''
+        if (t.length > bestLen && t.length < 200000) {
+          // prefer containers that actually hold prose/conversation, not the whole app shell
+          if (el.querySelector('button,input,textarea,[role="textbox"]') || t.length > 400) {
+            best = el
+            bestLen = t.length
+          }
+        }
+      }
+      root = best
+    }
+    const raw = (root && (root.innerText || root.textContent)) || document.body?.innerText || ''
+    const text = raw.replace(/[ \t]+/g, ' ').replace(/\n{3,}/g, '\n\n').trim()
+    return text.length > cap ? text.slice(0, cap) : text
+  } catch {
+    return ''
+  }
+}
+
+// Is the page still generating an answer (chat sites expose a Stop control while streaming)?
+function ultraGenerating() {
+  try {
+    const scope = document.querySelector('main,[role="main"],article') || document
+    const btns = scope.querySelectorAll('button,[role="button"]')
+    for (const b of btns) {
+      const al = (b.getAttribute('aria-label') || '').toLowerCase()
+      const tx = (b.innerText || '').trim().toLowerCase()
+      if (/stop (generating|response|answering|streaming)/.test(al) || /^stop$/.test(tx) || /stop generating/.test(tx)) return true
+    }
+  } catch {
+    /* */
+  }
+  return false
+}
+
 // Compact activity block for the decision model: is the page still changing, what just happened, what is in flight.
 function ultraActivitySummary() {
   const act = ultraActivityState()
@@ -189,8 +236,10 @@ function ultraActivitySummary() {
   const last = Math.max(act.lastEventAt, act.lastMutationAt)
   const idleMs = last ? Math.min(60000, Math.round(now - last)) : 60000
   const pending = ultraPendingCount()
+  const generating = ultraGenerating()
   return {
-    busy: idleMs < 350 || pending > 0,
+    busy: generating || idleMs < 350 || pending > 0,
+    generating,
     idle_ms: idleMs,
     pending,
     mutations: act.mutations,
@@ -199,21 +248,25 @@ function ultraActivitySummary() {
   }
 }
 
-// Event-driven bounded wait. Resolves when the page is quiet for `quietMs` (no new event/mutation, no pending work), or at `maxMs`.
+// Event-driven bounded wait. Resolves when the page is quiet for `quietMs` (no new event/mutation, no pending work),
+// the main text is stable across two samples and no answer is generating, or at `maxMs`.
 // Polls with setTimeout (not setInterval) so it also runs in the node test VM.
 function ultraWaitQuiet(opts) {
   const o = opts || {}
-  const quietMs = Math.max(60, Number(o.quietMs) || 280)
-  const maxMs = Math.min(12000, Math.max(120, Number(o.maxMs) || 6000))
+  const quietMs = Math.max(60, Number(o.quietMs) || 320)
+  const maxMs = Math.min(12000, Math.max(120, Number(o.maxMs) || 8000))
   const act = ultraActivityState()
   return new Promise((resolve) => {
     const t0 = performance.now()
     let lastSeen = t0
+    let lastLen = -1
+    let stableSince = 0
     const finish = (why) => {
       resolve({
         waitedMs: Math.max(0, Math.round(performance.now() - t0)),
         why,
         pending: ultraPendingCount(),
+        generating: ultraGenerating(),
         mutations: act.mutations,
       })
     }
@@ -222,7 +275,19 @@ function ultraWaitQuiet(opts) {
       const globalLast = Math.max(act.lastEventAt, act.lastMutationAt)
       if (globalLast > lastSeen) lastSeen = globalLast
       const quietFor = now - Math.max(lastSeen, t0)
-      if (ultraPendingCount() === 0 && quietFor >= quietMs) return finish('quiet')
+      // Sample the main text length ~twice a second; streaming changes it, a finished answer holds steady.
+      if (Math.floor((now - t0) / 500) !== Math.floor((now - t0 - 60) / 500)) {
+        const len = ultraMainText(20000).length
+        if (len === lastLen && len > 0) {
+          if (!stableSince) stableSince = now
+        } else {
+          stableSince = 0
+        }
+        lastLen = len
+      }
+      const textStable = stableSince && now - stableSince >= 900
+      if (!ultraGenerating() && ultraPendingCount() === 0 && quietFor >= quietMs && (textStable || now - t0 > 2500))
+        return finish(textStable ? 'stable' : 'quiet')
       if (now - t0 >= maxMs) return finish('cap')
       setTimeout(tick, 60)
     }
@@ -384,6 +449,7 @@ function pageUltraSnapshot(opts) {
     url: location.href,
     title: document.title,
     text,
+    main_text: ultraMainText(12000),
     focused,
     activity: ultraActivitySummary(),
     elements,
